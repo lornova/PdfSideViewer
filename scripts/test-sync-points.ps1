@@ -7,10 +7,18 @@
 # park/reopen and both saved-map restores, F8 rotation, subset sync around an
 # empty centre), the XML WM_COPYDATA handoff (phase 9: a real second
 # -open-center instance hands over to the running one), the auto-reload join
-# guard (phase 10), the status-part schema of a HIDDEN status bar (phase 11)
-# and the settings-persistence failure paths (phase 12: an injected save
+# guard (phase 10), the status-part schema of a HIDDEN status bar (phase 11),
+# the settings-persistence failure paths (phase 12: an injected save
 # failure must leave the file byte-identical, and the cleanup must touch only
-# the temp names THIS process id can produce, leaving every foreign one alone).
+# the temp names THIS process id can produce, leaving every foreign one alone)
+# and the multi-window launches (phase 14: File > New Window; phase 15: a
+# second instance started by hand, and the seed/park distinction the grow to
+# three panes reads; phase 16: the single-instance setting, where a relaunch is
+# handed to the running window instead; phase 17: the recent lists and the
+# sync-point memory merging across two windows instead of the second close
+# overwriting the first; phase 18: relative command-line paths, absolutized at
+# the entry point, and the load-time migration of a LEGACY settings.ini whose
+# pane paths and sync-point keys are still relative).
 # Phase order matters: phase 0 asserts the fresh-sandbox defaults,
 # phases 1..2 explicitly toggle the gaps off, phase 8 reuses the manual a2|c
 # map phase 6 saved. What a phase needs from the persisted state it FORCES
@@ -484,6 +492,62 @@ function Start-Viewer([string]$leftPdf, [string]$rightPdf, [string]$centerPdf = 
     } 15000
     if (-not $ready) { throw 'panes did not finish opening (no scroll range)' }
     return $v
+}
+# A launch addressed by PID: phases 15 to 17 run two frames of the same class
+# at once, and FindWindowByClass would answer with an arbitrary one. With no
+# arguments it is a pure session restore and waits for no document - what an
+# empty launch does NOT put up is exactly what phase 15 asserts; given files it
+# waits for them, like Start-Viewer.
+function Start-BareViewer([string]$leftPdf = '', [string]$rightPdf = '') {
+    $argList = @()
+    if ($leftPdf -ne '') { $argList += "`"$leftPdf`"" }
+    if ($rightPdf -ne '') { $argList += "`"$rightPdf`"" }
+    $proc = if ($argList.Count -gt 0) {
+        Start-Process -FilePath $exe -ArgumentList $argList -PassThru
+    } else {
+        Start-Process -FilePath $exe -PassThru
+    }
+    if (-not (Poll { (Get-FrameFor $proc.Id) -ne [IntPtr]::Zero } 15000)) {
+        throw 'bare instance: main window did not appear'
+    }
+    $main = Get-FrameFor $proc.Id
+    $v = @{ Proc = $proc; Main = $main }
+    $childrenReady = Poll {
+        $v.Left = [Win32.Native]::GetDlgItem($main, 100)
+        $v.Center = [Win32.Native]::GetDlgItem($main, 101)
+        $v.Right = [Win32.Native]::GetDlgItem($main, 102)
+        $v.Status = [Win32.Native]::FindWindowExByClass($main, [IntPtr]::Zero,
+                                                        'msctls_statusbar32', [IntPtr]::Zero)
+        ($v.Left -ne [IntPtr]::Zero) -and ($v.Right -ne [IntPtr]::Zero) -and
+            ($v.Status -ne [IntPtr]::Zero)
+    } 10000
+    if (-not $childrenReady) { throw 'bare instance: pane children not found' }
+    if ($argList.Count -gt 0 -and
+        -not (Poll { ((Get-VScroll $v.Left).nMax -gt 0) -and
+                     ((Get-VScroll $v.Right).nMax -gt 0) } 20000)) {
+        throw 'bare instance: the documents on its command line never opened'
+    }
+    return $v
+}
+# The handles the pane helpers want, for a window this script did not start
+# through Start-Viewer - phase 16's launch-race survivor, which is whichever of
+# two processes won.
+function Get-ViewerHandles($proc) {
+    $main = Get-FrameFor $proc.Id
+    if ($main -eq [IntPtr]::Zero) { throw 'no frame belongs to that process' }
+    $rebar = [Win32.Native]::FindWindowExByClass($main, [IntPtr]::Zero, 'ReBarWindow32',
+                                                 [IntPtr]::Zero)
+    return @{
+        Proc    = $proc
+        Main    = $main
+        Left    = [Win32.Native]::GetDlgItem($main, 100)
+        Center  = [Win32.Native]::GetDlgItem($main, 101)
+        Right   = [Win32.Native]::GetDlgItem($main, 102)
+        Status  = [Win32.Native]::FindWindowExByClass($main, [IntPtr]::Zero,
+                                                      'msctls_statusbar32', [IntPtr]::Zero)
+        PageBox = if ($rebar -ne [IntPtr]::Zero) { [Win32.Native]::GetDlgItem($rebar, 2001) }
+                  else { [IntPtr]::Zero }
+    }
 }
 function Stop-Viewer($v) {
     # NOT Process.CloseMainWindow(): .NET picks the first visible unowned
@@ -1651,9 +1715,10 @@ try {
     # --------------------------------------------------------------- phase 14
     # File > New Window: a second PROCESS, started EMPTY, that does not land on
     # top of the first, does not take the session away from it, and does not
-    # steal a forward search for a document it is not showing. Self-contained
-    # and LAST on purpose: while it runs there are two frames of the same class,
-    # which every FindWindowByClass in the suite would resolve arbitrarily.
+    # steal a forward search for a document it is not showing. Self-contained,
+    # and grouped at the END with phases 15 and 16 for the same reason: while
+    # they run there are two frames of the same class, which every
+    # FindWindowByClass in the suite would resolve arbitrarily.
     Write-Host 'phase 14: File > New Window'
     $ini14 = Join-Path $scratch 'settings.ini'
     Set-Content $ini14 -Encoding Unicode `
@@ -1732,6 +1797,535 @@ try {
                                            [IntPtr]::Zero)
         if (-not $back14.WaitForExit(15000)) { $back14.Kill() }
     }
+
+    # --------------------------------------------------------------- phase 15
+    # A second instance started BY HAND (Explorer, the Start menu, a file
+    # association) must come up as empty as File > New Window does: what the
+    # restore would reopen is on screen in the first window already. And in a
+    # window that started empty, growing to three panes must NOT bring the
+    # saved session's centre document up on its own - every launch SEEDS
+    # m_fallback from settings.ini so that SaveSession cannot blank the stored
+    # panes, and only a PARK (a centre this window itself set aside, or the one
+    # it restored at startup) may be reopened. The last block is the other side
+    # of that distinction: a real park must still survive a restart.
+    Write-Host 'phase 15: a hand-started second instance, and seed vs park'
+    $ini15 = Join-Path $scratch 'settings.ini'
+    Set-Content $ini15 -Encoding Unicode `
+        -Value ((Get-Content $ini15 -Raw) -replace '(?m)^restoreSession=0\r?$', 'restoreSession=1')
+    Assert ((Get-Content $ini15 -Raw) -match '(?m)^restoreSession=1\r?$') `
+        'the sandbox restores sessions, which every launch below depends on'
+    # Force the state this phase reads - phase 14 left a PAIR behind, and
+    # [center] holds whatever phase 9's verb parked there.
+    $v = Start-Viewer $pdfA $pdfC $pdfB          # visual order: a | b | c
+    Stop-Viewer $v
+    $first15 = Start-BareViewer
+    Assert (Poll {
+            $first15.Center = [Win32.Native]::GetDlgItem($first15.Main, 101)
+            ($first15.Center -ne [IntPtr]::Zero) -and
+                (Get-VScroll $first15.Center).nMax -gt 0 -and
+                (Get-VScroll $first15.Left).nMax -gt 0
+        } 15000) 'the first instance restored the three-pane session'
+    $second15 = Start-BareViewer
+    Assert ((Get-FrameCount) -eq 2) 'a plain relaunch is a second WINDOW (no handoff exists)'
+    # Given a moment first, so "empty" is not just "has not opened yet".
+    Start-Sleep -Milliseconds 1500
+    Assert ((Get-VScroll $second15.Left).nMax -eq 0 -and
+            (Get-VScroll $second15.Right).nMax -eq 0) `
+        'the second instance is EMPTY: a viewer was up, so it skipped the restore'
+    Assert ($second15.Center -eq [IntPtr]::Zero) `
+        'and on the DEFAULT pane count, not the session one'
+    Assert ((Get-VScroll $first15.Left).nMax -gt 0) 'while the first window keeps its documents'
+    Send-Command $second15 $IDC_PANES_THREE
+    Assert (Poll {
+            $second15.Center = [Win32.Native]::GetDlgItem($second15.Main, 101)
+            $second15.Center -ne [IntPtr]::Zero
+        } 5000) 'three panes in the empty window'
+    Start-Sleep -Milliseconds 1500 # a seed reopen would have landed by now
+    Assert ((Get-VScroll $second15.Center).nMax -eq 0) `
+        'the centre came up EMPTY: a launch seed is not a park'
+    Assert ((Get-VScroll $second15.Left).nMax -eq 0 -and
+            (Get-VScroll $second15.Right).nMax -eq 0) 'and the pair stayed empty too'
+    # The POPULATED window closes last: the next block restores what it wrote.
+    Stop-Viewer $second15
+    Stop-Viewer $first15
+
+    $v = Start-BareViewer
+    Assert (Poll {
+            $v.Center = [Win32.Native]::GetDlgItem($v.Main, 101)
+            ($v.Center -ne [IntPtr]::Zero) -and (Get-VScroll $v.Center).nMax -gt 0
+        } 15000) 'the trio is back'
+    Send-Command $v $IDC_PANES_TWO
+    Assert (Poll { [Win32.Native]::GetDlgItem($v.Main, 101) -eq [IntPtr]::Zero } 5000) `
+        'shrunk to two panes: the centre parks'
+    Stop-Viewer $v
+    $v = Start-BareViewer
+    Assert (Poll { (Get-VScroll $v.Left).nMax -gt 0 } 15000) 'the pair came back'
+    Assert ([Win32.Native]::GetDlgItem($v.Main, 101) -eq [IntPtr]::Zero) 'still two panes'
+    Send-Command $v $IDC_PANES_THREE
+    Assert (Poll {
+            $v.Center = [Win32.Native]::GetDlgItem($v.Main, 101)
+            ($v.Center -ne [IntPtr]::Zero) -and (Get-VScroll $v.Center).nMax -gt 0
+        } 10000) 'the park survived the RESTART and reopened on grow'
+    Stop-Viewer $v
+
+    # --------------------------------------------------------------- phase 16
+    # [window] singleInstance: a plain relaunch is handed to the running window
+    # as ONE <session/> command instead of becoming a second process. Driven
+    # through the Options dialog in BOTH directions on purpose: the answer to a
+    # handoff is the receiving window's live one, the change has to reach
+    # settings.ini straight away (the process a DECLINE cold-starts has nothing
+    # else to read), and flipping it rebuilds the File menu. Phase 15 is the
+    # other half of the pair: with the default OFF, the same relaunch
+    # cold-starts.
+    Write-Host 'phase 16: single instance (the whole launch over WM_COPYDATA)'
+    $BM_SETCHECK16 = 0x00F1
+    $v = Start-Viewer $pdfA $pdfB
+    # Phase 15 saved a THREE-pane arrangement, which a two-file launch restores
+    # as "three panes, centre empty": force the pair back, or the trio relaunch
+    # below would find the centre already there and prove nothing about the
+    # 2 -> 3 activation it is supposed to exercise.
+    if ([Win32.Native]::GetDlgItem($v.Main, 101) -ne [IntPtr]::Zero) {
+        Send-Command $v $IDC_PANES_TWO
+    }
+    Assert (Poll { [Win32.Native]::GetDlgItem($v.Main, 101) -eq [IntPtr]::Zero } 5000) `
+        'two panes to begin with, so the relaunch has to switch the layout itself'
+    Send-Command $v $IDC_OPTIONS
+    $opt16 = [IntPtr]::Zero
+    Assert (Poll { $script:opt16 = [Win32.Native]::FindWindowByTitle([IntPtr]::Zero, 'Options')
+                   ($script:opt16 -ne [IntPtr]::Zero) -and
+                       [Win32.Native]::GetDlgItem($script:opt16, 2117) -ne [IntPtr]::Zero
+        } 5000) 'the Options dialog offers the single-instance checkbox'
+    [void][Win32.Native]::SendMessageW([Win32.Native]::GetDlgItem($script:opt16, 2117),
+                                       $BM_SETCHECK16, [IntPtr]1, [IntPtr]::Zero)
+    [void][Win32.Native]::PostMessageW($script:opt16, $WM_COMMAND, [IntPtr]$IDOK, [IntPtr]::Zero)
+    Assert (Poll { -not [Win32.Native]::IsWindow($script:opt16) } 5000) 'and it closes on OK'
+    # Read while the window is STILL OPEN: at close it would be written anyway,
+    # and this is the assertion for the write that must not wait for the close.
+    $ini16 = Join-Path $scratch 'settings.ini'
+    Assert (Poll { (Get-Content $ini16 -Raw) -match '(?m)^singleInstance=1\r?$' } 5000) `
+        'settings.ini has it IMMEDIATELY, with the window still up'
+
+    # Two DIFFERENT documents, and the identity of EVERY pane is pinned the way
+    # phase 9 pins the verb's: END lands on the last page, and the fixtures are
+    # picked for distinct page counts (sync-c 2, sync-d 12, sync-e 14 - the
+    # pair on screen has 6 each, so a pane that did not move is visible). Each
+    # pane is asserted right after its OWN End key, which is what makes the
+    # check independent of whatever the sync locks are doing to the others.
+    $take16 = Start-Process -FilePath $exe -ArgumentList "`"$pdfD`"", "`"$pdfC`"" -PassThru
+    if (-not $take16.WaitForExit(20000)) { $take16.Kill(); throw 'the relaunch never exited' }
+    Assert ($take16.ExitCode -eq 0) "relaunch exit code 0 (got $($take16.ExitCode))"
+    Assert ((Get-FrameCount) -eq 1) 'no second window: the running one took the launch'
+    Assert (Poll { (Get-VScroll $v.Left).nMax -gt 0 -and (Get-VScroll $v.Right).nMax -gt 0 } 15000) `
+        'both panes reopened'
+    Focus-Pane $v $v.Left
+    [void][Win32.Native]::PostMessageW($v.Left, $WM_KEYDOWN, [IntPtr]$VK_END, [IntPtr]::Zero)
+    Assert-PaneAt $v $v.Left '12' 'the left pane holds the 12-page sync-d'
+    Focus-Pane $v $v.Right
+    [void][Win32.Native]::PostMessageW($v.Right, $WM_KEYDOWN, [IntPtr]$VK_END, [IntPtr]::Zero)
+    Assert-PaneAt $v $v.Right '2' 'and the right pane the 2-page sync-c: the whole pair landed'
+
+    # No arguments at all (the Start menu, the taskbar, the exe itself): the
+    # window comes forward and NOTHING is reopened.
+    $posBefore16 = (Get-VScroll $v.Left).nPos
+    $bare16 = Start-Process -FilePath $exe -PassThru
+    if (-not $bare16.WaitForExit(20000)) { $bare16.Kill(); throw 'the bare relaunch never exited' }
+    Assert ($bare16.ExitCode -eq 0) "bare relaunch exit code 0 (got $($bare16.ExitCode))"
+    Assert ((Get-FrameCount) -eq 1) 'the bare relaunch made no window either'
+    Start-Sleep -Milliseconds 1000 # a reopen would have reset the view by now
+    Assert ((Get-VScroll $v.Left).nPos -eq $posBefore16) 'and left the documents where they were'
+
+    # A THIRD positional path grows the layout, like the -open-center verb, and
+    # the whole trio has to land in the RIGHT slots: the command line's order is
+    # left, right, centre (kCliSlotOrder), so sync-e goes left, sync-d right and
+    # sync-c in the middle - three distinct page counts, none of them where it
+    # was a moment ago.
+    $trio16 = Start-Process -FilePath $exe -ArgumentList "`"$pdfE`"", "`"$pdfD`"", "`"$pdfC`"" `
+        -PassThru
+    if (-not $trio16.WaitForExit(20000)) { $trio16.Kill(); throw 'the three-file relaunch hung' }
+    Assert ($trio16.ExitCode -eq 0) "three-file relaunch exit code 0 (got $($trio16.ExitCode))"
+    Assert (Poll {
+            $v.Center = [Win32.Native]::GetDlgItem($v.Main, 101)
+            ($v.Center -ne [IntPtr]::Zero) -and (Get-VScroll $v.Center).nMax -gt 0
+        } 15000) 'the relaunch switched the layout on and filled the centre'
+    Focus-Pane $v $v.Left
+    [void][Win32.Native]::PostMessageW($v.Left, $WM_KEYDOWN, [IntPtr]$VK_END, [IntPtr]::Zero)
+    Assert-PaneAt $v $v.Left '14' 'left: the 14-page sync-e (first positional)'
+    Focus-Pane $v $v.Center
+    [void][Win32.Native]::PostMessageW($v.Center, $WM_KEYDOWN, [IntPtr]$VK_END, [IntPtr]::Zero)
+    Assert-PaneAt $v $v.Center '2' 'centre: the 2-page sync-c (THIRD positional, as on the CLI)'
+    Focus-Pane $v $v.Right
+    [void][Win32.Native]::PostMessageW($v.Right, $WM_KEYDOWN, [IntPtr]$VK_END, [IntPtr]::Zero)
+    Assert-PaneAt $v $v.Right '12' 'right: the 12-page sync-d (second positional)'
+
+    # Ctrl+N is a STATIC accelerator entry, so the command itself has to refuse.
+    Send-Command $v $IDC_NEW_WINDOW
+    Start-Sleep -Milliseconds 1500
+    Assert ((Get-FrameCount) -eq 1) 'IDC_NEW_WINDOW spawns nothing while relaunches come here'
+
+    # A relaunch naming the document a pane ALREADY shows leaves that pane
+    # alone (view, map, worker): the user double-clicked the file to bring the
+    # window forward, not to restart it. The trio above put sync-e in the left
+    # pane; scroll it, relaunch with sync-e left, and the position must hold.
+    Focus-Pane $v $v.Left
+    Invoke-GotoPage $v $v.Left 5
+    $posSame16 = (Get-VScroll $v.Left).nPos
+    Assert ($posSame16 -gt 0) 'left pane parked away from the top'
+    $same16 = Start-Process -FilePath $exe -ArgumentList "`"$pdfE`"" -PassThru
+    if (-not $same16.WaitForExit(20000)) { $same16.Kill(); throw 'the same-document relaunch hung' }
+    Assert ($same16.ExitCode -eq 0) "same-document relaunch exit code 0 (got $($same16.ExitCode))"
+    Start-Sleep -Milliseconds 1200 # a reopen would have reset the view by now
+    Assert ((Get-VScroll $v.Left).nPos -eq $posSame16) `
+        'a relaunch naming the document already shown does not reopen it (view kept)'
+
+    # An UNKNOWN switch is not a plain launch: it must not reach the running
+    # window as a document. Before, "--help" would have been handed over as
+    # <session left="...\--help"/> and replaced the left document with an
+    # open error. Now the newcomer simply puts up its own (empty) window.
+    $bogus16 = Start-Process -FilePath $exe -ArgumentList '--help' -PassThru
+    try {
+        Assert (Poll { (Get-FrameFor $bogus16.Id) -ne [IntPtr]::Zero } 15000) `
+            'an unknown switch cold-starts a window of its own'
+        Assert ((Get-VScroll $v.Left).nPos -eq $posSame16 -and (Get-VScroll $v.Left).nMax -gt 0) `
+            'and the running window still shows what it showed (nothing was handed over)'
+    } finally {
+        $bf16 = Get-FrameFor $bogus16.Id
+        if ($bf16 -ne [IntPtr]::Zero) { Stop-Viewer @{ Main = $bf16; Proc = $bogus16 } }
+        elseif (-not $bogus16.HasExited) { $bogus16.Kill(); throw 'the --help launch made no window' }
+    }
+    Stop-Viewer $v
+
+    # A window that is CLOSING must not count as "a viewer is up": its frame
+    # is still enumerable while its panes shut their workers down, and a
+    # relaunch probing right then used to (a) block on a thread that no longer
+    # pumps and (b) suppress the session restore for a window that would be
+    # the only one left. Post WM_CLOSE and, without waiting for the process to
+    # exit, launch again: the newcomer must come up ON the saved session.
+    Set-Content $ini16 -Encoding Unicode `
+        -Value ((Get-Content $ini16 -Raw) -replace '(?m)^singleInstance=1\r?$', 'singleInstance=0')
+    $dying16 = Start-Viewer $pdfA $pdfB
+    [void][Win32.Native]::PostMessageW($dying16.Main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    $relaunch16 = Start-Process -FilePath $exe -PassThru
+    if (-not $dying16.Proc.WaitForExit(15000)) { $dying16.Proc.Kill(); throw 'the closing viewer hung' }
+    Assert ($dying16.Proc.ExitCode -eq 0) "closing viewer exit code 0 (got $($dying16.Proc.ExitCode))"
+    $rf16 = [IntPtr]::Zero
+    try {
+        Assert (Poll { $script:rf16 = Get-FrameFor $relaunch16.Id
+                       $script:rf16 -ne [IntPtr]::Zero } 15000) 'the relaunch put up its window'
+        Assert (Poll { (Get-VScroll ([Win32.Native]::GetDlgItem($script:rf16, 100))).nMax -gt 0 -and
+                       (Get-VScroll ([Win32.Native]::GetDlgItem($script:rf16, 102))).nMax -gt 0 } 20000) `
+            'and RESTORED the session: a closing frame did not read as a viewer being up'
+    } finally {
+        if ($script:rf16 -ne [IntPtr]::Zero) { Stop-Viewer @{ Main = $script:rf16; Proc = $relaunch16 } }
+        elseif (-not $relaunch16.HasExited) { $relaunch16.Kill() }
+    }
+    Set-Content $ini16 -Encoding Unicode `
+        -Value ((Get-Content $ini16 -Raw) -replace '(?m)^singleInstance=0\r?$', 'singleInstance=1')
+
+    # Two COLD starts at once - what selecting several PDFs in Explorer and
+    # pressing Enter does. Both probe before either window exists, so without
+    # the launch lock single instance would produce the very duplicate it is
+    # there to prevent. The BARRIER that makes the race deterministic is the
+    # test holding launch.lock itself, from before either process starts: an
+    # early launcher cannot create its window (it queues on the lock after its
+    # empty first probe), so BOTH are provably past that probe while the
+    # desktop is still empty, and any frame during the hold means the lock
+    # path was not taken at all - a regression, not scheduling luck. The hold
+    # is 1200 ms against the app's own 3000 ms lock budget, so the queued
+    # launches have plenty left once it lifts.
+    # UserLockDirectory resolves LocalAppData through SHGetKnownFolderPath, NOT
+    # the env var (which is process-local); on a redirected profile the two can
+    # differ, and holding the wrong file would make the race check pass
+    # vacuously. Not the sandbox either: the lock is per user by design.
+    $lockDir16 = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PdfSideViewer'
+    New-Item -ItemType Directory -Force $lockDir16 | Out-Null
+    $lock16 = [IO.File]::Open((Join-Path $lockDir16 'launch.lock'),
+                              [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+                              [IO.FileShare]::None)
+    $blind16 = $true
+    try {
+        $raceA16 = Start-Process -FilePath $exe -ArgumentList "`"$pdfA`"", "`"$pdfB`"" -PassThru
+        $raceB16 = Start-Process -FilePath $exe -ArgumentList "`"$pdfD`"", "`"$pdfC`"" -PassThru
+        $hold16 = [Environment]::TickCount + 1200
+        while ([Environment]::TickCount -lt $hold16) {
+            if ((Get-FrameCount) -ne 0) { $blind16 = $false; break }
+            Start-Sleep -Milliseconds 50
+        }
+    } finally {
+        $lock16.Dispose() # also on a throw: the app must never inherit the hold
+    }
+    Assert $blind16 'no frame while the test held launch.lock: both launches queued on it'
+    Assert (Poll { ((Get-FrameCount) -eq 1) -and
+                   ($raceA16.HasExited -or $raceB16.HasExited) } 25000) `
+        'and they settle into ONE window once it lifts'
+    # Identity of the WHOLE pair, not just the count: the survivor must show
+    # the documents of the launch that EXITED, since the handoff lands after
+    # the winner opened its own and the last open wins. The fixtures differ per
+    # pane: a|b is 6|6 pages, d|c is 12|2.
+    $loser16 = if ($raceA16.HasExited) { $raceA16 } else { $raceB16 }
+    $winner16 = if ($raceA16.HasExited) { $raceB16 } else { $raceA16 }
+    Assert ($loser16.ExitCode -eq 0) "the handed-over launch exited 0 (got $($loser16.ExitCode))"
+    $wv16 = Get-ViewerHandles $winner16
+    $expectL16 = if ($raceA16.HasExited) { '6' } else { '12' }
+    $expectR16 = if ($raceA16.HasExited) { '6' } else { '2' }
+    Assert (Poll { (Get-VScroll $wv16.Left).nMax -gt 0 } 20000) 'the survivor opened a document'
+    Focus-Pane $wv16 $wv16.Left
+    # End is re-sent each round: the payload's open may still be on its way,
+    # and this settles on the LAST document the pane receives either way.
+    Assert (Poll {
+            [void][Win32.Native]::PostMessageW($wv16.Left, $WM_KEYDOWN, [IntPtr]$VK_END,
+                                               [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 150
+            (Get-PageBoxText $wv16) -eq $expectL16
+        } 20000) "the survivor took the payload's LEFT over (ends on page $expectL16)"
+    Focus-Pane $wv16 $wv16.Right
+    Assert (Poll {
+            [void][Win32.Native]::PostMessageW($wv16.Right, $WM_KEYDOWN, [IntPtr]$VK_END,
+                                               [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 150
+            (Get-PageBoxText $wv16) -eq $expectR16
+        } 20000) "and its RIGHT (ends on page $expectR16): the whole pair landed"
+    Stop-Viewer $wv16
+
+    # And back OFF, through the dialog like the way in - and again the file has
+    # to follow before anything closes, or the next cold start would re-adopt
+    # the role this window just gave up.
+    $v = Start-Viewer $pdfA $pdfB
+    Send-Command $v $IDC_OPTIONS
+    $off16 = [IntPtr]::Zero
+    Assert (Poll { $script:off16 = [Win32.Native]::FindWindowByTitle([IntPtr]::Zero, 'Options')
+                   ($script:off16 -ne [IntPtr]::Zero) -and
+                       [Win32.Native]::GetDlgItem($script:off16, 2117) -ne [IntPtr]::Zero
+        } 5000) 'the Options dialog is back'
+    $cb16 = [Win32.Native]::GetDlgItem($script:off16, 2117)
+    Assert (Poll { [Win32.Native]::SendMessageW($cb16, 0x00F0, [IntPtr]::Zero,
+                                                [IntPtr]::Zero).ToInt64() -eq 1 } 3000) `
+        'and shows the setting as ON (it was persisted and reloaded)'
+    [void][Win32.Native]::SendMessageW($cb16, $BM_SETCHECK16, [IntPtr]0, [IntPtr]::Zero)
+    [void][Win32.Native]::PostMessageW($script:off16, $WM_COMMAND, [IntPtr]$IDOK, [IntPtr]::Zero)
+    Assert (Poll { -not [Win32.Native]::IsWindow($script:off16) } 5000) 'closed on OK again'
+    Assert (Poll { (Get-Content $ini16 -Raw) -match '(?m)^singleInstance=0\r?$' } 5000) `
+        'settings.ini follows the way OUT too, window still up'
+    $again16 = Start-Process -FilePath $exe -ArgumentList "`"$pdfD`"", "`"$pdfC`"" -PassThru
+    $frame16 = [IntPtr]::Zero
+    try {
+        Assert (Poll { $script:frame16 = Get-FrameFor $again16.Id
+                       $script:frame16 -ne [IntPtr]::Zero } 15000) `
+            'with the setting off the relaunch puts up its own window'
+        Assert ((Get-FrameCount) -eq 2) 'two frames: the handoff was declined'
+    } finally {
+        # Through Stop-Viewer like every other instance in the suite: it asserts
+        # the exit code and THROWS on a window that will not close, neither of
+        # which a bare Kill() would have reported.
+        if ($script:frame16 -ne [IntPtr]::Zero) {
+            Stop-Viewer @{ Main = $script:frame16; Proc = $again16 }
+        } elseif (-not $again16.HasExited) {
+            $again16.Kill()
+            throw 'the declined relaunch never put up a window to close'
+        }
+    }
+    Stop-Viewer $v
+
+    # --------------------------------------------------------------- phase 17
+    # The three LIST-shaped settings MERGE instead of being overwritten. Two
+    # windows closing in sequence used to roll the recent lists and the
+    # sync-point memory back to whatever the survivor had loaded at its own
+    # start; now the survivor keeps what the other one added. The merge is
+    # three-way against the lists this process last agreed with the file, which
+    # is what keeps a deletion a deletion - the second half of the phase.
+    # Asserted on settings.ini rather than on the menus: an HMENU that was
+    # never attached to a window cannot be read from another process.
+    Write-Host 'phase 17: the recent lists and the sync-point memory merge'
+    $ini17 = Join-Path $scratch 'settings.ini'
+    $w1 = Start-Viewer $pdfA $pdfB
+    # A second instance, up while the first one is: it loaded the same lists,
+    # adds two documents of its own and closes FIRST.
+    $w2 = Start-BareViewer $pdfD $pdfE
+    Stop-Viewer $w2
+    Assert (((Get-Content $ini17 -Raw) -match 'sync-d\.pdf') -and
+            ((Get-Content $ini17 -Raw) -match 'sync-e\.pdf')) `
+        'the second window stored its own recent files'
+    # The survivor never saw d|e. Overwriting is what it used to do.
+    Stop-Viewer $w1
+    $merged17 = Get-Content $ini17 -Raw
+    foreach ($name17 in 'sync-a.pdf', 'sync-b.pdf', 'sync-d.pdf', 'sync-e.pdf') {
+        Assert ($merged17 -match [regex]::Escape($name17)) `
+            "$name17 survived BOTH closes (the last one merged instead of rewriting)"
+    }
+    $pairs17 = @($merged17 -split "`r`n" | Where-Object { $_ -match '^left\d=' })
+    Assert ($pairs17.Count -ge 2) `
+        "both recent SESSIONS are there, tuple-keyed (found $($pairs17.Count))"
+
+    # And the other direction: Clear the Recent Lists has to CLEAR. A plain
+    # union would read the entries still in the file as somebody else's and put
+    # them straight back; only the baseline tells them apart from a deletion.
+    $w = Start-Viewer $pdfA $pdfB
+    Send-Command $w $IDC_OPTIONS
+    $opt17 = [IntPtr]::Zero
+    Assert (Poll { $script:opt17 = [Win32.Native]::FindWindowByTitle([IntPtr]::Zero, 'Options')
+                   $script:opt17 -ne [IntPtr]::Zero } 10000) 'the Options dialog opened'
+    [void][Win32.Native]::PostMessageW($script:opt17, $WM_COMMAND, [IntPtr]2108, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300 # the button only sets a flag; OK is what acts
+    [void][Win32.Native]::PostMessageW($script:opt17, $WM_COMMAND, [IntPtr]$IDOK, [IntPtr]::Zero)
+    Assert (Poll { -not [Win32.Native]::IsWindow($script:opt17) } 10000) 'and closed on OK'
+    Stop-Viewer $w
+    $cleared17 = Get-Content $ini17 -Raw
+    Assert ($cleared17 -notmatch '(?m)^file0=') 'the recent FILES really are gone'
+    Assert ($cleared17 -notmatch '(?m)^left0=') 'and the recent SESSIONS with them'
+
+    # THEIR removal: a deletion made in one window must survive a sibling that
+    # loaded the same lists earlier and closes LATER without ever touching
+    # them. The file is SEEDED with a|b first (the clear above emptied it, and
+    # entries a window recorded itself are its own additions, rightly kept):
+    # both windows then load a|b as their baseline, A clears and closes, and
+    # B, whose lists still equal that baseline, closes last - and must not
+    # resurrect the entries.
+    $seed17 = Start-Viewer $pdfA $pdfB
+    Stop-Viewer $seed17
+    Assert ((Get-Content $ini17 -Raw) -match '(?m)^file0=') 'the file is seeded with a|b again'
+    $wA = Start-Viewer $pdfA $pdfB
+    $wB = Start-BareViewer $pdfA $pdfB
+    Send-Command $wA $IDC_OPTIONS
+    $optA17 = [IntPtr]::Zero
+    Assert (Poll { $script:optA17 = [Win32.Native]::FindWindowByTitle([IntPtr]::Zero, 'Options')
+                   $script:optA17 -ne [IntPtr]::Zero } 10000) 'Options in the first window'
+    [void][Win32.Native]::PostMessageW($script:optA17, $WM_COMMAND, [IntPtr]2108, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    [void][Win32.Native]::PostMessageW($script:optA17, $WM_COMMAND, [IntPtr]$IDOK, [IntPtr]::Zero)
+    Assert (Poll { -not [Win32.Native]::IsWindow($script:optA17) } 10000) 'closed on OK'
+    Stop-Viewer $wA
+    Assert ((Get-Content $ini17 -Raw) -notmatch '(?m)^file0=') 'A cleared the file'
+    Stop-Viewer $wB
+    Assert ((Get-Content $ini17 -Raw) -notmatch '(?m)^file0=') `
+        'and B, closing last with untouched lists, did NOT resurrect them (their removal honoured)'
+
+    # ORDER at the cap: additions come before the entries everybody had, or a
+    # window that never touched its full list evicts what the other one just
+    # recorded. Fill the file to the cap of nine, then let a sibling add one
+    # and close first, and the idle window close last.
+    $nine17 = @()
+    for ($k = 0; $k -lt 9; $k++) {
+        $copy17 = Join-Path $docs "cap-$k.pdf"
+        Copy-Item $pdfC $copy17
+        $nine17 += $copy17
+    }
+    $lines17 = @((Get-Content $ini17 -Raw) -split "\r?\n" | Where-Object { $_ -notmatch '^file\d=' })
+    $j17 = 0
+    $mru17 = @($nine17 | ForEach-Object { "file$j17=$_"; $j17++ })
+    Set-Content $ini17 -Encoding Unicode -Value ((($lines17 + '[mru-files]' + $mru17) -join "`r`n") + "`r`n")
+    Assert (@((Get-Content $ini17 -Raw) -split "\r?\n" | Where-Object { $_ -match '^file\d=' }).Count -eq 9) `
+        'the recent-files list starts FULL (nine entries)'
+    # Both windows load the full list. The idle one opens two of the nine, so
+    # its own list is a permutation of what it loaded; the other opens sync-e
+    # (NEW) and closes first.
+    $wIdle = Start-Viewer $nine17[0] $nine17[1]
+    $wAdd = Start-BareViewer $pdfE $nine17[2]
+    Stop-Viewer $wAdd
+    Assert ((Get-Content $ini17 -Raw) -match 'sync-e\.pdf') 'the sibling recorded its new file'
+    Stop-Viewer $wIdle
+    $capped17 = Get-Content $ini17 -Raw
+    Assert ($capped17 -match '(?m)^file\d=.*sync-e\.pdf') `
+        'and it survived the idle window closing last with a full list (additions rank first)'
+    Assert (@($capped17 -split "\r?\n" | Where-Object { $_ -match '^file\d=' }).Count -le 9) `
+        'the list is still capped at nine'
+
+    # --------------------------------------------------------------- phase 18
+    # A command line with RELATIVE paths. They are absolutized where wWinMain
+    # reads them, so nothing downstream depends on the directory the launch
+    # happened to start in: the session persists usable paths, and a later cold
+    # forward search recognizes the pdf as one the saved session already holds
+    # and brings the SIBLING pane back with it instead of opening the target
+    # alone. Run from testdata\ - the only phase that does not launch from the
+    # repository root.
+    Write-Host 'phase 18: relative command-line paths'
+    $rel18 = Start-Process -FilePath $exe -ArgumentList 'sync-a.pdf', 'sync-b.pdf' `
+        -WorkingDirectory (Join-Path $root 'testdata') -PassThru
+    $frame18 = [IntPtr]::Zero
+    Assert (Poll { $script:frame18 = Get-FrameFor $rel18.Id
+                   ($script:frame18 -ne [IntPtr]::Zero) -and
+                       ((Get-VScroll ([Win32.Native]::GetDlgItem($script:frame18, 100))).nMax -gt 0) -and
+                       ((Get-VScroll ([Win32.Native]::GetDlgItem($script:frame18, 102))).nMax -gt 0)
+        } 20000) 'a relative command line opens both documents'
+    Stop-Viewer @{ Main = $script:frame18; Proc = $rel18 }
+    Assert ((Get-Content $ini17 -Raw) -match '(?m)^path=.:\\') `
+        'and the session was persisted ROOTED, not as it was typed'
+    # The .tex need not resolve to anything: what is under test is the "this pdf
+    # is already in the saved session" branch, which runs before any lookup.
+    $tex18 = Join-Path $docs 'relative.tex'
+    Set-Content $tex18 -Value 'dummy'
+    $fwd18 = Start-Process -FilePath $exe -ArgumentList '-forward-search', "`"$tex18`"", '1',
+        "`"$pdfA`"" -PassThru
+    $frame18b = [IntPtr]::Zero
+    try {
+        Assert (Poll { $script:frame18b = Get-FrameFor $fwd18.Id
+                       ($script:frame18b -ne [IntPtr]::Zero) -and
+                           ((Get-VScroll ([Win32.Native]::GetDlgItem($script:frame18b, 100))).nMax -gt 0)
+            } 20000) 'the cold forward search came up with its target open'
+        Assert (Poll {
+                (Get-VScroll ([Win32.Native]::GetDlgItem($script:frame18b, 102))).nMax -gt 0
+            } 15000) 'and restored the SIBLING pane: the saved session was recognized'
+    } finally {
+        if ($script:frame18b -ne [IntPtr]::Zero) {
+            Stop-Viewer @{ Main = $script:frame18b; Proc = $fwd18 }
+        } elseif (-not $fwd18.HasExited) {
+            $fwd18.Kill()
+            throw 'the cold forward search never put up a window'
+        }
+    }
+
+    # (b) the LEGACY file itself: what a build BEFORE the entry-point
+    # absolutization left behind - relative pane paths, and a sync-point entry
+    # keyed by the same relative strings. Everything above ran on sessions the
+    # NEW build wrote, so this is the case only AppSettings::Normalize's
+    # load-time migration covers: the cold forward search must recognize the
+    # pdf as part of the saved session (sibling included), the remembered
+    # manual point must come back through the migrated keys, and the close
+    # must persist the rooted form. Launched from testdata\, the only base a
+    # legacy relative entry can mean.
+    Write-Host 'phase 18b: legacy settings.ini with relative paths migrates at load'
+    Set-Content $ini17 -Encoding Unicode -Value @'
+[window]
+restoreSession=1
+[sync]
+scroll=1
+zoom=0
+[left]
+path=sync-a.pdf
+[right]
+path=sync-c.pdf
+[sync-points]
+left0=sync-a.pdf
+right0=sync-c.pdf
+manual0=1:1
+auto0=0
+'@
+    $fwd18c = Start-Process -FilePath $exe -ArgumentList '-forward-search', "`"$tex18`"", '1',
+        "`"$pdfA`"" -WorkingDirectory (Join-Path $root 'testdata') -PassThru
+    $frame18c = [IntPtr]::Zero
+    try {
+        Assert (Poll { $script:frame18c = Get-FrameFor $fwd18c.Id
+                       ($script:frame18c -ne [IntPtr]::Zero) -and
+                           ((Get-VScroll ([Win32.Native]::GetDlgItem($script:frame18c, 100))).nMax -gt 0)
+            } 20000) 'the cold forward search opened its target from the legacy session'
+        Assert (Poll {
+                (Get-VScroll ([Win32.Native]::GetDlgItem($script:frame18c, 102))).nMax -gt 0
+            } 15000) 'and the SIBLING pane with it: the relative entries were migrated'
+        # The remembered point restores through the migrated tuple keys; polled
+        # because a SyncTeX status message may borrow the sync cell briefly.
+        $status18 = [Win32.Native]::FindWindowExByClass($script:frame18c, [IntPtr]::Zero,
+                                                        'msctls_statusbar32', [IntPtr]::Zero)
+        Assert (Poll { (Get-StatusLen $status18) -eq $lenScroll1Pt } 15000) `
+            'the remembered manual point survived the migration'
+    } finally {
+        if ($script:frame18c -ne [IntPtr]::Zero) {
+            Stop-Viewer @{ Main = $script:frame18c; Proc = $fwd18c }
+        } elseif (-not $fwd18c.HasExited) {
+            $fwd18c.Kill()
+            throw 'the legacy-session forward search never put up a window'
+        }
+    }
+    $migrated18 = Get-Content $ini17 -Raw
+    Assert ($migrated18 -match '(?m)^path=.:\\') 'the close persisted ROOTED pane paths'
+    Assert ($migrated18 -match '(?m)^left0=.:\\') 'and ROOTED sync-point keys'
 } finally {
     # A throw between the two SetSysColors calls must not leave the desktop
     # recoloured (see -SysColorCheck).

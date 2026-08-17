@@ -975,6 +975,23 @@
       L"Laatste sessie opnieuw openen bij het starten",                                            \
       L"Při spuštění znovu otevřít poslední relaci",                                               \
       L"Öppna den senaste sessionen vid start")                                                    \
+    /* States the BEHAVIOUR rather than naming the mode ("single instance"): the                   \
+       label sits next to the startup one above, and every column has to fit one                   \
+       246-DLU line */                                                                             \
+    X(OptSingleInstance, L"Starting the program again reuses the open window",                     \
+      L"Un nuovo avvio riusa la finestra già aperta",                                              \
+      L"Erneuter Start nutzt das bereits offene Fenster",                                          \
+      L"Un nouveau lancement réutilise la fenêtre ouverte",                                        \
+      L"Az újbóli indítás a megnyitott ablakot használja",                                         \
+      L"Новий запуск використовує вже відкрите вікно",                                             \
+      L"O nouă pornire reutilizează fereastra deschisă",                                           \
+      L"Iniciar de novo reutiliza a janela aberta",                                                \
+      L"Νέα εκκίνηση: χρήση του ήδη ανοικτού παραθύρου",                                           \
+      L"Iniciar de nuevo reutiliza la ventana abierta",                                            \
+      L"Ponowne uruchomienie używa otwartego okna",                                                \
+      L"Opnieuw starten hergebruikt het open venster",                                             \
+      L"Opětovné spuštění použije otevřené okno",                                                  \
+      L"En ny start återanvänder det öppna fönstret")                                              \
     X(OptDefaultsGroup, L"Defaults for new documents", L"Predefiniti per i nuovi documenti",       \
       L"Standardwerte für neue Dokumente",                                                         \
       L"Valeurs par défaut pour les nouveaux documents",                                           \

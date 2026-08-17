@@ -123,6 +123,17 @@ inline constexpr int kPaneChildIdBase = 100;
 class MainWindow {
 public:
     static constexpr PCWSTR kClassName = L"PsvMainWindow";
+    // Window property set at WM_CLOSE. A frame stays enumerable while the panes
+    // shut their workers down (up to 2 s each) and SaveSession waits on the
+    // writer lock, and to a launch probing right then it looks like a live
+    // viewer: a handoff would block on a thread that no longer pumps, and the
+    // "another window is up" restore suppression would fire for a window that
+    // is about to be gone - "close and reopen" would come up EMPTY. Every probe
+    // in main.cpp goes through FindLiveFrame, which skips frames carrying it.
+    static constexpr PCWSTR kClosingProp = L"PsvClosing";
+    // The first frame of this class in z-order that is NOT closing (after
+    // `after`, like FindWindowExW), or nullptr.
+    static HWND FindLiveFrame(HWND after = nullptr);
     static void RegisterWindowClass(HINSTANCE hinst);
 
     ~MainWindow();
@@ -160,7 +171,13 @@ private:
     // Applies the per-mode pane shares to the strip [x0, x0+width), writing the
     // splitter positions; returns the width of each active pane by slot.
     PerPane<int> ComputePaneWidths(int x0, int width);
-    void SetPaneCount(int count);   // creates/destroys the centre pane
+    // Creates/destroys the centre pane. reopenCenter = the grow path may bring
+    // the PARKED centre session back (see m_centerParked); callers that fill
+    // the centre themselves right after - Open Centre, the -open-center
+    // handoff, a three-file drop, a three-document session - pass false, or the
+    // park would open (worker thread and file watcher included) just to be
+    // replaced a moment later.
+    void SetPaneCount(int count, bool reopenCenter = true);
     void ConfigurePane(int slot);   // handlers + options, shared by Create and the mode switch
     int SyncStatusPart() const;     // index of the status part holding the sync summary
     void SetOutlineWidthFromX(int x);
@@ -176,6 +193,10 @@ private:
     void UpdateTitle();
     PaneWindow* FocusedPane() const;
     HMENU BuildMenuBar();
+    // Swaps in a freshly built menu bar: the band is repointed BEFORE the old
+    // handle dies. Runs on a language switch and whenever the single-instance
+    // setting changes, since that one adds or removes a File entry.
+    void RebuildMenuBar();
     void BuildRebar(HINSTANCE hinst);
     void UpdateRebarBandSizes();
     void SetRebarLocked(bool locked);
@@ -231,6 +252,11 @@ private:
     // The pane already holding this (normalized) path, nullptr if none. Shared
     // by the forward-search routing and by the multi-window claim probe.
     PaneWindow* PaneShowingDocument(const std::wstring& path) const;
+    // Bring this window to the user for an incoming handoff: de-iconify first
+    // (SetForegroundWindow ACTIVATES a minimized window without restoring it,
+    // so the document would land in a window still on the taskbar), then
+    // foreground, and flash as the fallback cue when the shell refuses.
+    void AnnounceHandoff();
     void RouteForwardSearch(ForwardSearchRequest req);
     void LaunchInverseSearch(const SyncTexIndex::InverseHit& hit);
     void ShowStatusMessage(StrId id);
@@ -241,7 +267,10 @@ private:
     // a new window landing pixel-exactly on its parent reads as "the session
     // just vanished".
     void ApplySession(const AppSettings& session, bool restore, bool startEmpty);
-    void SaveSession() const;
+    // Not const: a save that lands advances the merge baseline below. Returns
+    // whether the file took the write (see AppSettings::Save); teardown ignores
+    // it, the one mid-life save that has a reader does not.
+    bool SaveSession();
     void CreateFindBar();
     void EnsureFindBarToolbars(); // (re)builds both imagelists at the current DPI
     void ShowFindBar();
@@ -401,6 +430,14 @@ private:
     int m_outlineWidthDip = 260; // persisted; the divider drag updates it
     int m_sidebarPx = 0;         // outline width in device px, as laid out (0 = hidden)
     bool m_restoreSession = true;
+    // [window] singleInstance: a plain relaunch is handed to THIS window
+    // instead of becoming a second process. Whether to serve one is answered
+    // HERE and not from the file, which can only be as current as the last
+    // write; a CHANGE to it is written immediately (see the Options handler),
+    // because the process a decline cold-starts has nothing else to read.
+    // While it is on, File ▸ New Window is not built at all and
+    // IDC_NEW_WINDOW does nothing (Ctrl+N is a static accelerator).
+    bool m_singleInstance = false;
     int m_wheelLines = 0; // continuous-scroll lines per wheel notch; 0 = system
     struct Defaults {
         int paneCount = 2; // what a launch WITHOUT session restore starts with
@@ -417,6 +454,22 @@ private:
     // back to these for panes that never fully opened, so closing while a
     // document is opening/unreachable does not wipe it from settings.ini.
     PerPane<PaneSettings> m_fallback;
+    // Does m_fallback[kSlotCenter] hold a PARK - a centre session this window
+    // owns, either restored at launch or set aside by a shrink - or merely the
+    // SEED every launch takes from settings.ini so that SaveSession cannot
+    // blank the stored panes? The two are indistinguishable in the fallback
+    // itself, and only a park may be reopened when the mode grows back to
+    // three: a window that started EMPTY (File ▸ New Window, another viewer
+    // already up, session restore off) would otherwise bring the last
+    // session's centre document up alone, beside two empty panes. Launch-scoped
+    // and never persisted: it starts as the launch's EFFECTIVE restore answer.
+    bool m_centerParked = false;
+    // The recent lists and the sync-point memory as this window last AGREED
+    // with settings.ini: what Load handed us at startup, and after that
+    // whatever a successful SaveSession wrote. It is the baseline of the merge
+    // in AppSettings::Save (see ListSnapshot) - the only thing that tells an
+    // entry another window added from one this window deliberately removed.
+    ListSnapshot m_listsAtLoad;
 
     // Find bar (overlay child hosting the edit, the counter and three toolbars).
     // The buttons are comctl32 toolbars rather than loose BUTTONs so they carry

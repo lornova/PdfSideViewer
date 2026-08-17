@@ -207,6 +207,7 @@ constexpr WORD kOptFsStatusId = 2113;
 constexpr WORD kOptHeaderId = 2114;
 constexpr WORD kOptHeaderPathId = 2115;
 constexpr WORD kOptPaneCountId = 2116;
+constexpr WORD kOptSingleInstanceId = 2117;
 constexpr WORD kSyncPtsListId = 2401;
 constexpr WORD kSyncPtsRemoveId = 2402;
 constexpr WORD kSyncPtsClearId = 2403;
@@ -314,6 +315,15 @@ LRESULT CALLBACK FindEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 
 } // namespace
 
+HWND MainWindow::FindLiveFrame(HWND after) {
+    HWND w = after;
+    for (;;) {
+        w = FindWindowExW(nullptr, w, kClassName, nullptr);
+        if (!w || !GetPropW(w, kClosingProp))
+            return w;
+    }
+}
+
 void MainWindow::RegisterWindowClass(HINSTANCE hinst) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -371,6 +381,7 @@ bool MainWindow::Create(HINSTANCE hinst, int nCmdShow, PerPane<std::wstring> fil
     m_outlineVisible = session.outline;
     m_synctexInverse = session.synctexInverse;
     m_restoreSession = session.restoreSession;
+    m_singleInstance = session.singleInstance; // read before BuildMenuBar below
     // The PREFERENCE stays as loaded (SaveSession writes it back); this is the
     // launch's effective answer, which -new-window forces to false so a second
     // window does not reopen the documents the first one is showing.
@@ -391,6 +402,9 @@ bool MainWindow::Create(HINSTANCE hinst, int nCmdShow, PerPane<std::wstring> fil
     m_mruFiles = session.mruFiles;
     m_mruSessions = session.mruSessions;
     m_savedPoints = session.syncPoints;
+    // What this window and the file agree on right now: every later save
+    // measures its own additions and removals against it (see ListSnapshot).
+    m_listsAtLoad = session.Lists();
     // Before any pane is created: the count decides which slots exist. With
     // session restore ON the last arrangement comes back; without it, the
     // configured DEFAULT applies, exactly like the scroll mode and the sync
@@ -410,12 +424,17 @@ bool MainWindow::Create(HINSTANCE hinst, int nCmdShow, PerPane<std::wstring> fil
         // Cold-start forward search: prefer the saved session when it already
         // contains the pdf (the sibling documents come back too); otherwise
         // open just that pdf. The query itself replays on DocumentOpened.
+        // Only while this launch really is restoring, though: a cold start
+        // that happened BECAUSE another viewer is up (or -new-window) opens
+        // nothing at all, and the parked request would then never fire.
         m_parkedForward = std::move(*forward);
         bool inSession = false;
-        for (int slot = 0; slot < kPaneSlots; ++slot)
-            if (SlotOn(slot) && lstrcmpiW(session.panes[static_cast<size_t>(slot)].path.c_str(),
-                                          m_parkedForward->pdf.c_str()) == 0)
-                inSession = true;
+        if (restore)
+            for (int slot = 0; slot < kPaneSlots; ++slot)
+                if (SlotOn(slot) &&
+                    lstrcmpiW(session.panes[static_cast<size_t>(slot)].path.c_str(),
+                              m_parkedForward->pdf.c_str()) == 0)
+                    inSession = true;
         if (!inSession && !anyFile) {
             files[kSlotLeft] = m_parkedForward->pdf;
             anyFile = true;
@@ -619,6 +638,16 @@ bool MainWindow::Create(HINSTANCE hinst, int nCmdShow, PerPane<std::wstring> fil
         fb.scrollX *= dpiRatio;
         fb.scrollY *= dpiRatio;
     }
+    // Which makes the centre seed a PARK exactly when this launch ADOPTS the
+    // saved session as its own: then [center] really is what a previous run
+    // shrank away (the park survives restarts), and growing back to three must
+    // bring it up. Adopting means ApplySession's restore branch runs, and it
+    // does not when the command line names documents (anyFile): that window
+    // shows the CLI documents, none of the saved session is on screen, and
+    // reopening the old centre beside them would be the very resurrection the
+    // flag exists to prevent. A launch that does not restore only holds those
+    // panes in trust for its own SaveSession.
+    m_centerParked = restore && !anyFile;
 
     if (m_outlineVisible)
         UpdateOutlineSidebar(Pane(kSlotLeft)); // adopt a target; filled on DocumentOpened
@@ -657,8 +686,9 @@ void MainWindow::ConfigurePane(int slot) {
     // command line). Three files always mean a three-pane arrangement, so the
     // mode switches on before they are distributed.
     pane->SetExtraFilesHandler([this, slot](std::vector<std::wstring> extra) {
+        // No park reopen: every slot the drop grew into is filled just below.
         if (extra.size() >= 2)
-            SetPaneCount(3);
+            SetPaneCount(3, false);
         size_t next = 0;
         for (int s = 0; s < kPaneSlots && next < extra.size(); ++s)
             if (SlotOn(s) && s != slot)
@@ -675,7 +705,7 @@ void MainWindow::ConfigurePane(int slot) {
     pane->SetHighContrast(m_highContrast);
 }
 
-void MainWindow::SetPaneCount(int count) {
+void MainWindow::SetPaneCount(int count, bool reopenCenter) {
     count = std::clamp(count, 2, kPaneSlots);
     if (count == m_paneCount)
         return;
@@ -700,11 +730,17 @@ void MainWindow::SetPaneCount(int count) {
         // session parks in the fallback, and the grow path below REOPENS it:
         // switching back brings the document with it, as documented.
         if (PaneWindow* centre = Pane(kSlotCenter)) {
-            if (centre->HasPersistableDocument())
+            if (centre->HasPersistableDocument()) {
                 m_fallback[kSlotCenter] =
                     PaneSettings{centre->DocumentPath(), centre->PersistZoom(),
                                  centre->PersistScrollX(), centre->PersistScrollY(),
                                  static_cast<int>(centre->PersistZoomMode())};
+                // Now it IS a park, whatever the fallback held before. Set only
+                // when something was really parked: an empty centre leaves the
+                // launch seed in place, and marking THAT a park would hand the
+                // last session's centre document to the next grow after all.
+                m_centerParked = true;
+            }
             if (m_activePane == centre) {
                 // The cue is frame-driven (FocusGained only): the new holder
                 // must be marked here or NO pane shows it until a click.
@@ -761,10 +797,12 @@ void MainWindow::SetPaneCount(int count) {
         // Reopen the parked centre session, if its file still exists (same
         // probe as the session restore; a missing file leaves the pane empty).
         // The DocumentOpened this triggers also restores the trio's remembered
-        // sync points, because the shrink cleared m_lastDoc above.
+        // sync points, because the shrink cleared m_lastDoc above. A PARK only
+        // (m_centerParked), and only when the caller is not about to fill the
+        // pane itself.
         const PaneSettings& fb = m_fallback[kSlotCenter];
         std::error_code ec;
-        if (!fb.path.empty() && fs::exists(fb.path, ec))
+        if (reopenCenter && m_centerParked && !fb.path.empty() && fs::exists(fb.path, ec))
             Pane(kSlotCenter)->OpenDocumentWithView(
                 fb.path, fb.zoom, fb.scrollX, fb.scrollY,
                 static_cast<PaneWindow::ZoomMode>(fb.zoomMode));
@@ -850,7 +888,7 @@ void MainWindow::ApplySession(const AppSettings& session, bool restore, bool sta
     Layout();
 }
 
-void MainWindow::SaveSession() const {
+bool MainWindow::SaveSession() {
     AppSettings s;
     // While full screen the live placement is the monitor rect written by the
     // enter transition; the captured pre-fullscreen placement is the session.
@@ -876,6 +914,7 @@ void MainWindow::SaveSession() const {
     s.findRegex = m_findOptions.regex;
     s.scrollMode = m_scrollMode == PaneWindow::ScrollMode::Paged ? 1 : 0;
     s.restoreSession = m_restoreSession;
+    s.singleInstance = m_singleInstance;
     s.wheelLines = m_wheelLines;
     s.outlineWidth = m_outlineWidthDip;
     s.rebarLocked = m_rebarLocked;
@@ -907,17 +946,31 @@ void MainWindow::SaveSession() const {
             continue;
         }
         PaneWindow* pane = Pane(slot);
+        // Raw DocumentPath: every entry point hands panes ABSOLUTE paths, and
+        // rooting whatever is persisted is AppSettings::Normalize's job (both
+        // directions - Load is also what migrates a legacy relative file), so
+        // a second normalization site here would only blur the ownership.
         s.panes[static_cast<size_t>(slot)] =
             pane->HasPersistableDocument()
                 ? PaneSettings{pane->DocumentPath(), pane->PersistZoom(), pane->PersistScrollX(),
                                pane->PersistScrollY(), static_cast<int>(pane->PersistZoomMode())}
                 : m_fallback[static_cast<size_t>(slot)];
     }
-    // The result is advisory here: a failed save promotes nothing (the
-    // previous file keeps its name, or on an exotic provider the new one is
-    // kept beside it for a manual rename - see AppSettings::Save), and there
-    // is no UI left to warn through at teardown time.
-    (void)s.Save();
+    // Advisory to the USER (a failed save promotes nothing - the previous file
+    // keeps its name, or on an exotic provider the new one is kept beside it
+    // for a manual rename, see AppSettings::Save - and at teardown there is no
+    // UI left to warn through), but NOT to the merge: the baseline may only
+    // advance when the file really took the write. Advancing it after a
+    // failure would turn the entries this window never managed to store into
+    // "things I removed", and the next save would delete another window's copy
+    // of them. What lands in the baseline is what this object HELD, not the
+    // merged result: an entry that survived the merge without being mine is
+    // then still foreign at the next save, which is what keeps a removal from
+    // outliving itself as a tombstone.
+    const bool saved = s.Save(m_listsAtLoad);
+    if (saved)
+        m_listsAtLoad = s.Lists();
+    return saved;
 }
 
 PaneWindow* MainWindow::FocusedPane() const {
@@ -937,8 +990,14 @@ HMENU MainWindow::BuildMenuBar() {
     m_mruFilesMenu = CreatePopupMenu();
     m_mruSessionsMenu = CreatePopupMenu();
     HMENU file = CreatePopupMenu();
-    append(file, IDC_NEW_WINDOW, StrId::MenuNewWindow);
-    AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
+    // ABSENT rather than greyed while a relaunch reuses this window: a disabled
+    // entry has to explain itself, and here there is nothing to explain - the
+    // setting says second windows do not happen. Ctrl+N lives in the static
+    // accelerator table, so the IDC_NEW_WINDOW handler repeats the guard.
+    if (!m_singleInstance) {
+        append(file, IDC_NEW_WINDOW, StrId::MenuNewWindow);
+        AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
+    }
     // VISUAL order (left, centre, right), like the toolbar trio: the entries
     // name places on screen, so listing them in any other order reads wrong.
     // The centre is always present, two panes or three, because opening it is
@@ -1050,6 +1109,16 @@ HMENU MainWindow::BuildMenuBar() {
     return bar;
 }
 
+void MainWindow::RebuildMenuBar() {
+    HMENU old = m_menu;
+    m_menu = BuildMenuBar();
+    // Repoint the band BEFORE destroying the old handle it still references.
+    m_menuBand.SetMenu(m_menu);
+    UpdateRebarBandSizes(); // new titles (or entries) change the band's width
+    if (old)
+        DestroyMenu(old);
+}
+
 void MainWindow::RebuildMruMenus() {
     const auto reset = [](HMENU menu) {
         if (!menu)
@@ -1108,7 +1177,15 @@ void MainWindow::RecordMruFile(const std::wstring& path) {
 void MainWindow::RecordMruSession() {
     MruSession entry;
     for (int slot = 0; slot < kPaneSlots; ++slot) {
-        if (!SlotOn(slot) || !Pane(slot)->HasDocument())
+        // An inactive slot is not part of the arrangement, so it is SKIPPED -
+        // returning here (which is what this loop did from the three-pane
+        // release until now) made the centre's absence look like an unfinished
+        // arrangement, and two-pane sessions, the DEFAULT ones, were never
+        // recorded at all: File ▸ Recent Sessions only ever filled up for
+        // somebody running three panes.
+        if (!SlotOn(slot))
+            continue;
+        if (!Pane(slot)->HasDocument())
             return; // a session entry describes a COMPLETE arrangement
         entry.path[static_cast<size_t>(slot)] = NormalizePath(Pane(slot)->DocumentPath());
     }
@@ -1152,8 +1229,9 @@ void MainWindow::OpenMruSession(size_t index) {
         return;
     }
     // A three-document entry brings its layout with it: the pane count is part
-    // of what was open together, not a separate preference.
-    SetPaneCount(entry.path[kSlotCenter].empty() ? 2 : 3);
+    // of what was open together, not a separate preference. It also carries its
+    // own centre document, so the park must not open first.
+    SetPaneCount(entry.path[kSlotCenter].empty() ? 2 : 3, false);
     for (int slot = 0; slot < kPaneSlots; ++slot)
         if (SlotOn(slot) && !entry.path[static_cast<size_t>(slot)].empty())
             Pane(slot)->OpenDocument(entry.path[static_cast<size_t>(slot)]);
@@ -1967,53 +2045,61 @@ INT_PTR CALLBACK MainWindow::GotoDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPAR
 }
 
 void MainWindow::ShowOptionsDialog() {
+    // Still 312 DLU with one checkbox more: the gap above the button row was
+    // 24 DLU, twice what separates anything else here, so the launch option
+    // was paid for out of that rather than by growing an already tall dialog.
     DialogTemplate dlg(Str(StrId::OptTitle), 260, 312);
+    // The two LAUNCH questions, kept together at the top: whether a window
+    // reopens the last session, and whether starting the program again makes a
+    // second window at all.
     dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 7, 246, 10,
                    kOptRestoreId, Str(StrId::OptRestoreSession));
-    dlg.AddControl(DialogTemplate::kButton, BS_GROUPBOX, 0, 7, 22, 246, 90, 0xFFFF,
+    dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 19, 246, 10,
+                   kOptSingleInstanceId, Str(StrId::OptSingleInstance));
+    dlg.AddControl(DialogTemplate::kButton, BS_GROUPBOX, 0, 7, 34, 246, 90, 0xFFFF,
                    Str(StrId::OptDefaultsGroup));
     // The arrangement comes FIRST in the group: it decides how many panes
     // exist before anything about how they display.
-    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 15, 37, 90, 10, 0xFFFF,
+    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 15, 49, 90, 10, 0xFFFF,
                    Str(StrId::OptDefPanes));
-    dlg.AddControl(DialogTemplate::kComboBox, CBS_DROPDOWNLIST | WS_TABSTOP, 0, 110, 35, 138,
+    dlg.AddControl(DialogTemplate::kComboBox, CBS_DROPDOWNLIST | WS_TABSTOP, 0, 110, 47, 138,
                    60, kOptPaneCountId, L"");
-    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 15, 53, 90, 10, 0xFFFF,
+    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 15, 65, 90, 10, 0xFFFF,
                    Str(StrId::OptDefScrollMode));
-    dlg.AddControl(DialogTemplate::kComboBox, CBS_DROPDOWNLIST | WS_TABSTOP, 0, 110, 51, 138,
+    dlg.AddControl(DialogTemplate::kComboBox, CBS_DROPDOWNLIST | WS_TABSTOP, 0, 110, 63, 138,
                    60, kOptScrollModeId, L"");
-    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 15, 69, 90, 10, 0xFFFF,
+    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 15, 81, 90, 10, 0xFFFF,
                    Str(StrId::OptDefZoomMode));
-    dlg.AddControl(DialogTemplate::kComboBox, CBS_DROPDOWNLIST | WS_TABSTOP, 0, 110, 67, 138,
+    dlg.AddControl(DialogTemplate::kComboBox, CBS_DROPDOWNLIST | WS_TABSTOP, 0, 110, 79, 138,
                    60, kOptZoomModeId, L"");
-    dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 15, 84, 230, 10,
-                   kOptScrollSyncId, Str(StrId::OptDefScrollSync));
     dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 15, 96, 230, 10,
+                   kOptScrollSyncId, Str(StrId::OptDefScrollSync));
+    dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 15, 108, 230, 10,
                    kOptZoomSyncId, Str(StrId::OptDefZoomSync));
-    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 7, 118, 246, 10, 0xFFFF,
+    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 7, 130, 246, 10, 0xFFFF,
                    Str(StrId::OptSynctexInverse));
-    dlg.AddControl(DialogTemplate::kEdit, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, 7, 129,
+    dlg.AddControl(DialogTemplate::kEdit, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 0, 7, 141,
                    246, 13, kOptSynctexId, L"");
     // Three lines tall: naming a third verb pushes the longest translations
     // past the two lines the two-verb label needed.
     dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | BS_MULTILINE | BS_TOP | WS_TABSTOP,
-                   0, 7, 147, 246, 26, kOptShellId, Str(StrId::OptShellIntegration));
-    dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 176, 246, 10,
-                   kOptAnchorsId, Str(StrId::OptShowAnchors));
+                   0, 7, 159, 246, 26, kOptShellId, Str(StrId::OptShellIntegration));
     dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 188, 246, 10,
-                   kOptTicksId, Str(StrId::OptShowTicks));
+                   kOptAnchorsId, Str(StrId::OptShowAnchors));
     dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 200, 246, 10,
-                   kOptFsToolbarId, Str(StrId::OptFsToolbar));
+                   kOptTicksId, Str(StrId::OptShowTicks));
     dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 212, 246, 10,
-                   kOptFsStatusId, Str(StrId::OptFsStatus));
+                   kOptFsToolbarId, Str(StrId::OptFsToolbar));
     dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 224, 246, 10,
+                   kOptFsStatusId, Str(StrId::OptFsStatus));
+    dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 7, 236, 246, 10,
                    kOptHeaderId, Str(StrId::OptShowHeader));
-    dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 15, 236, 238, 10,
+    dlg.AddControl(DialogTemplate::kButton, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 15, 248, 238, 10,
                    kOptHeaderPathId, Str(StrId::OptHeaderShowPath));
-    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 7, 256, 188, 10, 0xFFFF,
+    dlg.AddControl(DialogTemplate::kStatic, SS_LEFT, 0, 7, 268, 188, 10, 0xFFFF,
                    Str(StrId::OptWheelLines));
     dlg.AddControl(DialogTemplate::kEdit, ES_NUMBER | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP,
-                   0, 200, 254, 48, 13, kOptWheelId, L"");
+                   0, 200, 266, 48, 13, kOptWheelId, L"");
     // 138 wide (up to the OK button): the German label needs more than the
     // 120 the English one suggests; keep new translations within ~130 DLU.
     dlg.AddControl(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, 0, 7, 291, 138, 14,
@@ -2038,6 +2124,8 @@ INT_PTR CALLBACK MainWindow::OptionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, L
         MainWindow* self = state->self;
         CheckDlgButton(dlg, kOptRestoreId,
                        self->m_restoreSession ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, kOptSingleInstanceId,
+                       self->m_singleInstance ? BST_CHECKED : BST_UNCHECKED);
         const HWND panesCombo = GetDlgItem(dlg, kOptPaneCountId);
         SendMessageW(panesCombo, CB_ADDSTRING, 0,
                      reinterpret_cast<LPARAM>(Str(StrId::PanesTwo)));
@@ -2098,6 +2186,15 @@ INT_PTR CALLBACK MainWindow::OptionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, L
                 return TRUE;
             MainWindow* self = state->self;
             self->m_restoreSession = IsDlgButtonChecked(dlg, kOptRestoreId) == BST_CHECKED;
+            // Live, like every other push below: the answer is given by
+            // whichever window RECEIVES the next relaunch, so it must not wait
+            // for the save. The File menu gains or loses New Window with it.
+            const bool singleBefore = self->m_singleInstance;
+            self->m_singleInstance =
+                IsDlgButtonChecked(dlg, kOptSingleInstanceId) == BST_CHECKED;
+            const bool singleChanged = self->m_singleInstance != singleBefore;
+            if (singleChanged)
+                self->RebuildMenuBar();
             // A DEFAULT, like the ones below it: the arrangement on screen is
             // not touched, only what the next non-restored launch starts with.
             self->m_defaults.paneCount =
@@ -2159,10 +2256,40 @@ INT_PTR CALLBACK MainWindow::OptionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, L
                 !ShellIntegration::Apply(wantShell))
                 MessageBeep(MB_ICONWARNING);
             if (state->clearRecent) {
+                // "Clear" means the FILE's lists too, not just what this window
+                // happens to know: an entry another window recorded after our
+                // load is foreign to our baseline, and the merge would keep it
+                // as somebody else's addition - so the very next launch would
+                // show a Recent list the user just emptied. Adopting the
+                // on-disk lists as the baseline first turns every entry in the
+                // file into "mine, and removed". Same-volume read, no lock: a
+                // torn snapshot here costs at most one entry surviving. The
+                // two MRU lists ONLY: the sync-point memory is not what this
+                // button clears, and re-baselining it would turn every point
+                // another window remembered into a removal of ours.
+                const ListSnapshot onDisk = AppSettings::Load().Lists();
+                self->m_listsAtLoad.mruFiles = onDisk.mruFiles;
+                self->m_listsAtLoad.mruSessions = onDisk.mruSessions;
                 self->m_mruFiles.clear();
                 self->m_mruSessions.clear();
                 self->RebuildMruMenus();
             }
+            // The ONE option that a process started LATER has to agree with,
+            // so it cannot wait for the save at close like the others: turning
+            // single instance off makes this window decline the next relaunch,
+            // and the cold start that follows would read the old value, hand
+            // itself the role this window just gave up, and write it back when
+            // it closes - undoing the user's choice with no trace. Written for
+            // any change, on for off alike; every other value in the dialog is
+            // already applied to `self`, so this simply persists them early.
+            // A FAILED early write is the one save failure with a reader: the
+            // file would still say the old value, this window already behaves
+            // the new way, and the next relaunch would take the file's word.
+            // No retry (the writer lock is best-effort and the close will try
+            // again); the same beep the shell-integration failure uses, so the
+            // user knows the choice may not have stuck.
+            if (singleChanged && !self->SaveSession())
+                MessageBeep(MB_ICONWARNING);
             EndDialog(dlg, 1);
             return TRUE;
         }
@@ -2748,13 +2875,7 @@ void MainWindow::SwitchLanguage(Lang lang) {
     if (lang == UiLanguage())
         return;
     SetUiLanguage(lang);
-    HMENU old = m_menu;
-    m_menu = BuildMenuBar();
-    // Repoint the band BEFORE destroying the old handle it still references.
-    m_menuBand.SetMenu(m_menu);
-    UpdateRebarBandSizes(); // the new titles change the menu band's width
-    if (old)
-        DestroyMenu(old);
+    RebuildMenuBar();
     if (m_toolbarText != 0)
         RebuildToolbarInBand(); // button labels live in the language tables
     UpdateTitle();
@@ -3180,7 +3301,8 @@ void MainWindow::SpawnNewWindow() {
     // wWinMain, WM_DESTROY posts the quit, the accelerator table is bound to one
     // HWND, and two frames would have to agree on who owns SaveSession. Separate
     // processes need none of that - the settings file is written whole and
-    // swapped atomically, last close wins.
+    // swapped atomically: scalars last-close-wins, the three LIST fields
+    // merged (AppSettings::Save).
     wchar_t exe[MAX_PATH];
     const DWORD len = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
     if (len == 0 || len >= ARRAYSIZE(exe)) { // truncation reports the same way
@@ -3283,19 +3405,58 @@ BOOL MainWindow::HandleCopyData(const COPYDATASTRUCT& cds) {
         const size_t share = p.find(L'\\', 2);
         return share != std::wstring::npos && share + 1 < p.size() && p[share + 1] != L'\\';
     };
+    if (cmd->session) {
+        // A plain relaunch offered to this window. The SETTING answers, and it
+        // has to be read here rather than by the sender: the file only holds
+        // the last answer anyone WROTE (immediately on a change, precisely so
+        // the DECLINE's cold start reads it right) - which with several
+        // windows up need not be THIS window's answer, and a failed save
+        // leaves it stale besides. Declining IS the several-instances
+        // behaviour - unhandled, and the sender cold starts, exactly as it
+        // does against a build that predates <session/>.
+        if (!m_singleInstance)
+            return FALSE;
+        for (const std::wstring& path : cmd->session->path)
+            if (!path.empty() && !rooted(path))
+                return FALSE;
+        AnnounceHandoff();
+        // A relaunch that named no document at all (the Start menu, the
+        // taskbar, the exe itself) is asking for the window and nothing more.
+        // A named CENTRE turns the layout on, like the Open Centre verb; the
+        // slots the launch did not name keep what they are showing, the way a
+        // two-file drop leaves the third pane alone.
+        if (!cmd->session->path[kSlotCenter].empty() && !SlotOn(kSlotCenter))
+            SetPaneCount(3, false);
+        for (int slot = 0; slot < kPaneSlots; ++slot) {
+            std::wstring& path = cmd->session->path[static_cast<size_t>(slot)];
+            if (path.empty() || !SlotOn(slot))
+                continue;
+            // A pane that already shows exactly this document is left ALONE,
+            // the way the forward search's routing leaves it: OpenDocument is
+            // a full teardown (view back to page 1, sync map cleared on the
+            // DocumentOpened, worker and watcher restarted), and a relaunch
+            // naming the file the user is looking at - double-clicking it
+            // again in Explorer to bring the window forward - asked for none
+            // of that. HasPersistableDocument, like PaneShowingDocument: a
+            // pane mid-reload still owns its path and must not be restarted.
+            PaneWindow* pane = Pane(slot);
+            if (pane->HasPersistableDocument() &&
+                lstrcmpiW(NormalizePath(pane->DocumentPath()).c_str(),
+                          NormalizePath(path).c_str()) == 0)
+                continue;
+            pane->OpenDocument(std::move(path));
+        }
+        return TRUE;
+    }
     if (cmd->open) {
         if (!rooted(cmd->open->path))
             return FALSE;
-        // The sender granted AllowSetForegroundWindow; flash as the fallback cue.
-        if (!SetForegroundWindow(m_hwnd)) {
-            FLASHWINFO fi{sizeof(fi), m_hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0};
-            FlashWindowEx(&fi);
-        }
+        AnnounceHandoff();
         // Asking for a slot that is not up yet turns the layout on, exactly
         // like the File menu's Open Centre: a verb must always land somewhere.
         const int slot = cmd->open->slot; // Parse guarantees the range
         if (!SlotOn(slot))
-            SetPaneCount(3);
+            SetPaneCount(3, false); // the verb's own file lands there next
         Pane(slot)->OpenDocument(std::move(cmd->open->path));
         return TRUE;
     }
@@ -3321,12 +3482,12 @@ BOOL MainWindow::HandleCopyData(const COPYDATASTRUCT& cds) {
 // auto-reload still owns its path, which is the LaTeX loop's normal state and
 // exactly when a forward search arrives.
 //
-// BOTH sides are normalized. A pane keeps the path it was handed, and the
-// command line's POSITIONAL arguments are not absolutized (only the verbs'
-// operands are), so a viewer launched as `PdfSideViewer.exe a.pdf b.pdf` holds
-// "a.pdf" while every request carries a rooted path. Comparing raw, that window
-// would deny holding its own document: the claim probe would decline it and the
-// fallback would then retarget a pane in some other window.
+// BOTH sides are normalized. Every entry point absolutizes what it hands a
+// pane, so this is no longer what saves a command-line launch from denying its
+// own document - it is what makes the comparison indifferent to the spelling
+// that reached us (a mixed-separator or differently-cased path from an editor's
+// template, a session entry written by an older build against a working
+// directory that is long gone).
 PaneWindow* MainWindow::PaneShowingDocument(const std::wstring& path) const {
     const std::wstring wanted = NormalizePath(path);
     for (int slot = 0; slot < kPaneSlots; ++slot) {
@@ -3338,15 +3499,25 @@ PaneWindow* MainWindow::PaneShowingDocument(const std::wstring& path) const {
     return nullptr;
 }
 
-void MainWindow::RouteForwardSearch(ForwardSearchRequest req) {
-    req.pdf = NormalizePath(req.pdf);
+void MainWindow::AnnounceHandoff() {
+    // A minimized window is ACTIVATED by SetForegroundWindow but stays
+    // iconic, so a handoff would land somewhere the user cannot see - and a
+    // <session/> that names no document has nothing else to show for itself.
+    // IsIconic-guarded: SW_RESTORE on a MAXIMIZED window would un-maximize it.
+    if (IsIconic(m_hwnd))
+        ShowWindow(m_hwnd, SW_RESTORE);
     // Attention without stealing: the short-lived sender granted
-    // AllowSetForegroundWindow, so this usually succeeds; the green flash is
-    // the primary cue either way.
+    // AllowSetForegroundWindow, so this usually succeeds; the flash is the
+    // fallback cue when the shell refuses anyway.
     if (!SetForegroundWindow(m_hwnd)) {
         FLASHWINFO fi{sizeof(fi), m_hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0};
         FlashWindowEx(&fi);
     }
+}
+
+void MainWindow::RouteForwardSearch(ForwardSearchRequest req) {
+    req.pdf = NormalizePath(req.pdf);
+    AnnounceHandoff(); // the green flash on the target boxes is the other cue
     const auto matches = [&](PaneWindow& pane) { // same normalization as the helper
         return pane.HasPersistableDocument() &&
                lstrcmpiW(NormalizePath(pane.DocumentPath()).c_str(), req.pdf.c_str()) == 0;
@@ -3739,6 +3910,10 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (SlotOn(slot))
                     Pane(slot)->CloseDocument();
             }
+            // Nothing is parked any more, and the flag outlives the fallback it
+            // describes: left set, it would make the next SHRINK-less grow
+            // reopen whatever a later launch seeds into [center].
+            m_centerParked = false;
             // The ARRANGEMENT is part of the session, so ending one returns to
             // the configured default. Safe after the closes and not before:
             // CloseDocument clears the path synchronously, so the centre pane
@@ -3961,7 +4136,13 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             SwapPanes(true); // identical to F8 with two panes
             return 0;
         case IDC_NEW_WINDOW:
-            SpawnNewWindow();
+            // Ctrl+N is a static ACCEL entry (main.cpp) and the menu entry is
+            // not built at all while relaunches reuse this window, so the OFF
+            // state has to be enforced HERE: the accelerator would otherwise
+            // keep spawning the second window the setting rules out. Silent,
+            // like any key that is not bound to anything.
+            if (!m_singleInstance)
+                SpawnNewWindow();
             return 0;
         case IDC_FULLSCREEN:
             ToggleFullScreen();
@@ -4138,6 +4319,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
 
     case WM_CLOSE:
+        // FIRST, before the save and the pane teardown that follow can take
+        // seconds: from here on a probing launch must not count this frame.
+        // Never removed - the property dies with the window, and a WM_CLOSE
+        // that does not end in destruction does not exist here.
+        SetPropW(m_hwnd, kClosingProp, reinterpret_cast<HANDLE>(1));
         SaveSession();
         m_destroying = true;
         break; // DefWindowProc destroys the window
@@ -4866,15 +5052,19 @@ void MainWindow::OpenDocumentDialog(int slot) {
     // of two compared documents almost always means picking a sibling of it. An
     // EMPTY pane substitutes nothing and leaves the folder to the shell.
     //
-    // The fallback is read only when the pane does not EXIST, which is the
-    // parked centre: in two-pane mode its slot still owns that session and Open
-    // Centre is about to bring it back. Reading it for a live-but-empty pane
-    // would be a different thing entirely - m_fallback is seeded from the saved
-    // session at every launch, so a brand-new empty window (File > New Window)
-    // would open its picker in the folder of a session it deliberately did not
+    // The fallback is read only when the pane does not EXIST and what it holds
+    // is a PARK: in two-pane mode the centre slot still owns that session and
+    // Open Centre is about to bring it back. Reading it for a live-but-empty
+    // pane, or for the mere launch SEED, would be a different thing entirely -
+    // m_fallback is filled from the saved session at every launch, so a
+    // brand-new empty window (File > New Window, or a second instance) would
+    // open its picker in the folder of a session it deliberately did not
     // restore.
-    const std::wstring& held = Pane(slot) ? Pane(slot)->DocumentPath()
-                                          : m_fallback[static_cast<size_t>(slot)].path;
+    std::wstring held;
+    if (Pane(slot))
+        held = Pane(slot)->DocumentPath();
+    else if (m_centerParked)
+        held = m_fallback[static_cast<size_t>(slot)].path;
     std::wstring initialDir;
     if (!held.empty()) {
         std::error_code ec;
@@ -4892,15 +5082,32 @@ void MainWindow::OpenDocumentDialog(int slot) {
     // Only a hint: comdlg32 prefers its own per-application last-visited entry
     // once the user has navigated away in a previous run.
     ofn.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
-    if (!GetOpenFileNameW(&ofn))
+    // The working directory is put back by hand after the dialog. Browsing in
+    // it moves the PROCESS's directory, and OFN_NOCHANGEDIR cannot be relied
+    // on to stop that (the concept guide recommends it, the OPENFILENAMEW
+    // reference declares it ineffective for GetOpenFileName - it stays as
+    // hygiene). Every path we KEEP is rooted at its entry point, so a moved
+    // directory would not re-point those; what it would re-point is the
+    // rooting of a legacy relative settings.ini, which happens on every Load -
+    // including the one inside AppSettings::Save - and would then produce
+    // phantom entries rooted under whatever folder the user last visited.
+    // Restoring the directory keeps "Load roots against the launch directory"
+    // true for the whole life of the process, not just until the first picker.
+    wchar_t cwd[1024];
+    const DWORD cwdLen = GetCurrentDirectoryW(ARRAYSIZE(cwd), cwd);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    const BOOL picked = GetOpenFileNameW(&ofn);
+    if (cwdLen != 0 && cwdLen < ARRAYSIZE(cwd))
+        SetCurrentDirectoryW(cwd);
+    if (!picked)
         return;
     // Open Centre from two-pane mode: asking for the centre document IS asking
     // for the layout that can show it - but only once a file is actually
     // chosen. The picker runs first so a cancel leaves the arrangement (and
-    // the parked centre session) untouched.
+    // the parked centre session) untouched; the park is not reopened either,
+    // the chosen file is what goes in.
     if (!SlotOn(slot))
-        SetPaneCount(3);
+        SetPaneCount(3, false);
     if (Pane(slot))
         Pane(slot)->OpenDocument(buffer);
 }

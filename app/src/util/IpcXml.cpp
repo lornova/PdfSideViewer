@@ -22,9 +22,16 @@ constexpr ULONGLONG kMaxPayloadBytes = 256 * 1024;
 
 // One attribute value, copied out; nullopt when absent OR over the cap (a
 // required attribute over the cap therefore rejects the whole command).
-std::optional<std::wstring> Attr(IXmlReader* reader, PCWSTR name) {
+// `present`, when asked for, tells those two apart: <session/> has no required
+// attribute at all, so without it an OVERSIZED path would read as a slot the
+// launch never named and the rest of the payload would be served anyway.
+std::optional<std::wstring> Attr(IXmlReader* reader, PCWSTR name, bool* present = nullptr) {
+    if (present)
+        *present = false;
     if (reader->MoveToAttributeByName(name, nullptr) != S_OK)
         return std::nullopt;
+    if (present)
+        *present = true;
     PCWSTR value = nullptr;
     UINT len = 0;
     const HRESULT hr = reader->GetValue(&value, &len);
@@ -35,8 +42,10 @@ std::optional<std::wstring> Attr(IXmlReader* reader, PCWSTR name) {
     return out;
 }
 
-std::vector<BYTE> Build(PCWSTR command,
-                        std::initializer_list<std::pair<PCWSTR, PCWSTR>> attrs) {
+// The attribute list is a vector rather than an initializer_list because
+// <session/> builds it at runtime (one entry per NAMED slot); the braced lists
+// at the other call sites convert on their own.
+std::vector<BYTE> Build(PCWSTR command, const std::vector<std::pair<PCWSTR, PCWSTR>>& attrs) {
     std::vector<BYTE> payload;
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(nullptr, 0)); // Attach: comes refcounted
@@ -111,6 +120,19 @@ std::vector<BYTE> IpcXml::BuildForward(const std::wstring& tex, int line,
 std::vector<BYTE> IpcXml::BuildForwardProbe(const std::wstring& tex, int line,
                                             const std::wstring& pdf) {
     return BuildForwardAs(L"forwardprobe", tex, line, pdf);
+}
+
+std::vector<BYTE> IpcXml::BuildSession(const PerPane<std::wstring>& paths) {
+    std::vector<std::pair<PCWSTR, PCWSTR>> attrs;
+    for (int slot = 0; slot < kPaneSlots; ++slot) {
+        const std::wstring& path = paths[static_cast<size_t>(slot)];
+        if (path.empty())
+            continue; // a slot the launch did not name
+        if (path.size() > kMaxAttrChars)
+            return {};
+        attrs.emplace_back(kSlotKeys[slot], path.c_str());
+    }
+    return Build(L"session", attrs); // no attributes at all is a valid request
 }
 
 std::optional<IpcXml::Command> IpcXml::Parse(const void* data, DWORD size) {
@@ -192,6 +214,23 @@ std::optional<IpcXml::Command> IpcXml::Parse(const void* data, DWORD size) {
             if (value < 1)
                 return std::nullopt;
             out.forward.emplace(ForwardCommand{std::move(*tex), value, std::move(*pdf), probe});
+            haveCommand = true;
+        } else if (wcscmp(name, L"session") == 0) {
+            SessionCommand session;
+            for (int slot = 0; slot < kPaneSlots; ++slot) {
+                bool named = false;
+                std::optional<std::wstring> path =
+                    Attr(reader.Get(), kSlotKeys[slot], &named);
+                if (!named)
+                    continue; // absent: that slot is not part of the request
+                // Named but unusable - empty, or over the cap, which is what
+                // makes Attr give nothing back. Neither is "no slot here", and
+                // serving the OTHER slots would answer a request nobody made.
+                if (!path || path->empty())
+                    return std::nullopt;
+                session.path[static_cast<size_t>(slot)] = std::move(*path);
+            }
+            out.session.emplace(std::move(session));
             haveCommand = true;
         } else {
             return std::nullopt; // unknown command: unhandled, sender cold-starts

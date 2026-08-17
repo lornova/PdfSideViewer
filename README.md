@@ -93,7 +93,8 @@ executable that starts instantly.
   the right-click menu offers only the text options there. The toolbar covers the whole Sync
   menu too (sync point, from bookmarks, points list, clear, alignment gaps, swap) and the
   two/three pane choice. The arrangement, the lock state and the text option are remembered.
-- **Options dialog**: reopen the last session or start empty, defaults for new documents
+- **Options dialog**: reopen the last session or start empty, one window or several,
+  defaults for new documents
   (scroll mode, zoom, sync locks), sync-point anchor marks and scrollbar ticks on/off,
   the pane header (off, or showing the file name or the full path; hovering the strip shows the
   full path when the strip is showing the file name, or a path it had to shorten, and
@@ -141,8 +142,18 @@ executable that starts instantly.
 - **New Window** (File menu, Ctrl+N) opens a second viewer, empty and offset from the first one,
   for comparing two unrelated pairs at once. It keeps your settings but not your documents, and
   a SyncTeX forward search goes to the window that is already showing that PDF rather than to
-  whichever one happens to be on top. Both windows write their settings when they close, so the
-  one closed last has the final say on the recent lists and the sync-point memory.
+  whichever one happens to be on top. Starting the program again while a viewer is open does the
+  same: the second window comes up empty instead of reopening the documents the first one is
+  showing. Both windows write their settings when they close, and what each of them added to the
+  recent lists and to the sync-point memory is merged rather than overwritten, so closing them in
+  either order keeps both; for the single-value options the last one closed still wins.
+- **One window instead**: tick "Starting the program again reuses the open window" in Options and
+  a relaunch hands its documents to the window already on screen and exits, the way editors and
+  browsers do — up to three at once, in the same left/right/centre order the command line takes,
+  and with no documents at all it simply brings the window forward. New Window leaves the File
+  menu while that is on (the `-new-window` switch keeps working for scripts). Off by default: a
+  window here is a whole comparison rather than a document, so handing it a double-clicked PDF
+  replaces work that is on screen.
 
 ## Keyboard
 

@@ -38,6 +38,20 @@ struct PaneSettings {
     int zoomMode = 2; // PaneWindow::ZoomMode (0 manual, 1 fit width, 2 fit page)
 };
 
+// The three LIST-shaped settings as one value: recent files, recent sessions
+// and the sync-point memory. Save MERGES these with whatever the file holds
+// rather than overwriting them (two live windows are ordinary since File ▸ New
+// Window, and the loser of a close race would otherwise roll the winner's
+// additions back to its own start), and a merge has to tell "another window
+// added this" from "I removed it" - which is what a snapshot of the lists as
+// this process last agreed with the file answers. Nothing else in the file
+// merges: the scalars stay last-writer-wins.
+struct ListSnapshot {
+    std::vector<std::wstring> mruFiles;
+    std::vector<MruSession> mruSessions;
+    std::vector<SavedSyncPoints> syncPoints;
+};
+
 // SyncTeX inverse-search launch template: %f = absolute .tex path, %l = 1-based
 // line. A "://" marks a URI (ShellExecute), anything else is a command line.
 // The default targets VS Code's protocol handler.
@@ -67,6 +81,16 @@ public:
     bool statusbar = true;
     bool outline = false;
     bool restoreSession = true; // startup: reopen the last session vs start empty
+    // What starting the executable again does: false (the default) = a second
+    // process, true = the running window takes the launch over WM_COPYDATA and
+    // the newcomer exits. Whether a handoff is SERVED is answered by the
+    // receiving window's live copy of this, never by the file - which is also
+    // why the Options dialog writes a change to it straight away instead of at
+    // close: the process a DECLINE cold-starts reads the file, and a stale one
+    // would re-adopt the role the user just turned off. The sender reads it
+    // for one thing only, whether to serialize its own cold start against
+    // launch.lock. File ▸ New Window is absent while it is on.
+    bool singleInstance = false;
     int wheelLines = 0;         // continuous-scroll wheel lines per notch; 0 = system value
     int outlineWidth = 260;     // outline sidebar width, DIP
     bool rebarLocked = true;    // IE-style "lock the toolbars": no grippers, no dragging
@@ -119,6 +143,15 @@ public:
     // two versions of the file. What it returns is also always NORMALIZED, so
     // no caller has to re-check a range.
     static AppSettings Load();
+    // Same, and reports whether the file was actually READ (present and
+    // readable in full). Save's merge needs that distinction: an absent or
+    // unreadable file yields empty lists, which must not pass for "the other
+    // side removed everything".
+    static AppSettings Load(bool& fileRead);
+    // The three merged fields as they stand here. Taken from a Load, this is
+    // the BASELINE a later Save needs; taken from the object that was just
+    // saved, it is the new baseline (what this process and the file agree on).
+    ListSnapshot Lists() const { return {mruFiles, mruSessions, syncPoints}; }
     // Whole-file write to a uniquely named temp sibling, checked byte counts,
     // then ONE same-volume rename over the target: false = nothing was
     // promoted and the previous coherent file is untouched under its own name.
@@ -135,13 +168,26 @@ public:
     // Settings.cpp), so per-file DACLs and per-file EFS do not survive a save.
     // What reaches the file is a NORMALIZED copy: the caller's own object is
     // left untouched, and no value a Load would refuse can be written.
-    bool Save() const;
+    // The three list fields are the exception to "whole-file rewrite": they
+    // are MERGED with the file under the writer lock, three-way against
+    // `base` - the lists this process last agreed with the file (see
+    // ListSnapshot). Entries the file has and this object does not are kept
+    // when they are new to the baseline (another window added them) and
+    // dropped when the baseline had them (this process removed them), so
+    // Clear the Recent Lists, an entry dropped for a missing file and an
+    // emptied sync map all still mean what they say. Pass the baseline that
+    // matches this object, and adopt Lists() as the next one after a save
+    // that returned true.
+    bool Save(const ListSnapshot& base) const;
 
 private:
     // The declared range of every field, plus the two rules that span more than
-    // one: normalRect only means something with hasPlacement, and two of the
-    // three-pane shares have to leave room for the third. Idempotent, and a
-    // no-op on anything Load already produced.
+    // one (normalRect only means something with hasPlacement; two of the
+    // three-pane shares have to leave room for the third), plus the rule that
+    // every persisted path is ROOTED - which on Load doubles as the migration
+    // of files older builds wrote with relative paths, and is why no
+    // MainWindow-side save has to normalize anything. Idempotent, and a no-op
+    // on anything Load already produced.
     void Normalize();
 };
 

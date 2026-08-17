@@ -187,8 +187,26 @@ because the `[center]` section is always read, written while it holds a path, an
 section otherwise; File ▸ Close Session wipes the session fallbacks of ALL three slots
 unconditionally (a parked or never-opened document must not resurrect) and returns the
 arrangement to the configured default (`[defaults] paneCount` — deliberately distinct from
-`[window] paneCount`, which is the arrangement the last session happened to have). The two-pane
-and three-pane splits are stored SEPARATELY (`splitRatio` vs
+`[window] paneCount`, which is the arrangement the last session happened to have).
+
+A PARK is not the same thing as the launch SEED, and `m_fallback` cannot tell them apart on its
+own: every launch fills all three slots from the saved sections whatever `restore` says, so that
+a restore-less window does not blank the stored panes at its own `SaveSession`. Only a park may
+be reopened by the grow, so `m_centerParked` carries the distinction — launch-scoped, never
+persisted, initialized to "this launch ADOPTED the saved session" — the effective restore AND no
+command-line documents, since with those the CLI wins and `ApplySession`'s restore branch never
+runs (a launch that adopts the session owns its `[center]`, which really is the park a previous
+run left) — and set by the shrink path when it actually parks something. Without it, ticking
+View ▸ Three Panes in a window that started empty (File ▸ New Window, a second instance, session
+restore off) brought the last session's centre document up beside two empty panes. The same reopen
+is merely INVISIBLE when the caller fills the centre itself (File ▸ Open Centre, the
+`-open-center` handoff, a three-file drop, a three-document recent session): the park opened —
+worker thread and file watcher included, and it recorded itself in the MRU — just to be replaced a
+moment later, which is what `SetPaneCount`'s `reopenCenter` parameter exists to prevent. The
+same predicate gates the Open dialog's initial folder for a slot with no pane: a park is a
+folder worth offering, a seed is a session this window deliberately did not restore.
+
+The two-pane and three-pane splits are stored SEPARATELY (`splitRatio` vs
 `splitRatio3Left`/`splitRatio3Center`): one shared value would drag a 50/50 split into the
 three-pane layout as 50/33/17 on the first switch.
 
@@ -318,7 +336,8 @@ on demand) and the pane centers and flashes the target boxes green for 1.5 s
 (`kSyncFlashTimer`). Requests for documents still opening park in `m_parkedForward` and replay
 on `DocumentOpened`.
 
-Every second-instance handoff (the Explorer verbs and forward search alike) shares ONE
+Every second-instance handoff (the Explorer verbs, forward search and a plain relaunch alike)
+shares ONE
 `WM_COPYDATA` protocol (`util/IpcXml.*`, `dwData` 'PSVX'): a small versioned UTF-16 XML
 document, `<psv v="1"><open slot="center" path="…"/></psv>` or
 `<psv v="1"><forward tex="…" line="123" pdf="…"/></psv>`, built and parsed with XmlLite (an OS
@@ -336,8 +355,118 @@ occasional duplicate is accepted over deduplication machinery. Default UIPI is t
 authorization boundary (no `ChangeWindowMessageFilterEx` exception): an ELEVATED viewer simply
 never receives handoffs from medium-integrity senders, which then cold-start.
 
-With **File ▸ New Window** several viewers can be up at once, and `FindWindowW(kClassName)`
-answers with exactly one of them (the first in z-order). For the Explorer verbs that is the
+**Single instance** (`[window] singleInstance`, off by default) is the fourth command,
+`<psv v="1"><session left="…" center="…" right="…"/></psv>`: what starting the executable again
+does. A plain relaunch — no switch, so nothing or up to three positional paths — offers itself
+to the running window, which either serves it and lets the newcomer exit 0 or leaves it
+unhandled, in which case the sender cold-starts exactly as it does against a build that predates
+the element. The whole pane set travels as ONE command on purpose: three `<open/>` sends would
+be three independent retargets, three MRU recordings and three sync-map clears for one user
+action. Every slot is optional, and a `<session/>` with no attributes at all (the Start menu,
+the taskbar, the exe itself) asks for nothing but the window — no document is reopened. A named
+CENTRE activates the three-pane layout like the `-open-center` verb; the slots the launch does
+not name keep what they are showing, the way a two-file drop leaves the third pane alone.
+The payload carries ABSOLUTE paths, which the sender guarantees on its way out: the receiver has
+its own working directory and resolves nothing. If a path cannot be resolved the handoff is
+skipped whole, since a partial pane set is not what was asked for. Positional arguments are
+absolutized where `wWinMain` reads them: a relative path only means something against the
+directory the launch started in, and every consumer wants the rooted form long before any save —
+the forward-search claim (`PaneShowingDocument`), this payload, and the MRU and sync-point keys.
+`AppSettings::Normalize` additionally roots every path it loads or saves, which is the MIGRATION
+of a settings.ini older builds wrote with relative paths (those made the first cold forward
+search open the target alone, sibling silently dropped, and left the sync-point memory keyed by
+strings no rooted session would ever match again); at load the working directory is still the
+launch's, the same base a legacy entry's own `fs::exists` probe would have used. The Open dialog
+passes `OFN_NOCHANGEDIR` as hygiene, NOT as an invariant — the concept guide recommends it while
+the `OPENFILENAMEW` reference declares it ineffective for `GetOpenFileName`, so nothing may rest
+on it, and nothing does: with every kept path rooted at entry, a moved working directory has
+nothing left to re-point.
+
+Whether a handoff is SERVED belongs to the receiver, never to the sender. The file can only ever
+be as current as the last write that LANDED — a save can fail, and with several windows up it
+holds whichever answer was written last rather than the one belonging to the window a request
+reaches — while `MainWindow::m_singleInstance` is current by construction and belongs to the
+window that would be affected. The cost is one extra WM_COPYDATA
+round trip per plain relaunch while a viewer is up — the same one the Explorer verbs already pay,
+and `SMTO_ABORTIFHUNG` makes a wedged receiver fail fast rather than spend the timeout.
+
+That live answer is only half of it, because the process a DECLINE cold-starts reads the file.
+Turning the option off would otherwise be undone by its own consequence: this window declines,
+the newcomer reads the stale `1`, takes over the role that was just given up, and writes it back
+when it closes — the user's choice reversed with nothing to show for it. So the Options dialog
+runs a full `SaveSession` from its OK handler whenever THIS setting changed, in both directions
+(the same thing `SpawnNewWindow` does before starting a child that has to read current values).
+The write is the whole file — every other option applied by that same OK rides along early,
+harmlessly — and what is special about this setting is only the TRIGGER: nothing else in the
+dialog has a reader before the next ordinary save.
+
+A cold start is not atomic either: the probe and the `CreateWindowExW` inside `Create` are a few
+hundred milliseconds apart (measured: ~200 ms to the first frame, against the ~40 ms it takes the
+shell to fire a second launch), so launches that overlap — three PDFs selected in Explorer and
+opened together — all see no window and all start one, producing exactly the duplicate the
+setting exists to prevent. The losers WAIT on a `ScopedFileLock` in `UserLockDirectory()`
+(`launch.lock`, in the same per-user directory as the shell verbs' lock — the settings writer's
+own lock lives in the settings directory and follows `PSV_SETTINGS_DIR`) which the winner holds
+across `Create` and releases the moment its frame exists, and the re-probe under that lock then
+finds it and hands over as usual. A timeout degrades to the unserialized behaviour, which is what
+every earlier build did. The SENDER reads the preference once, from the file, for two things
+only: whether to OFFER a plain relaunch at all and whether to serialize its own cold start.
+Whether an offer is SERVED stays the receiving window's live call. Reading it on the sender is
+what keeps the default free: with several instances allowed a launch never pays a synchronous
+`SendMessageTimeout` to a window whose thread may be busy (a save on the writer lock, a wedged
+worker) just to be told no; and since a change is written the moment it is made, the one stale
+case (a save that failed) costs an offer that is declined or an unnecessary wait, never a
+mis-served handoff. Note the two scopes do not coincide: the window set is per desktop
+(`FindWindowExW`), the lock per user across logon sessions, so the same account on console and
+RDP at once can wait on each other's cold starts for the ~200 ms a `Create` takes. And the
+setting itself is a scalar like every other: two LIVE windows that disagree on it (toggled in one
+after the other was spawned) are last-writer-wins at close, so the file — and with it the
+sender's decision to offer — can end up saying what the surviving window does not; the same
+"documented, not synchronized" clause as the language applies, and the default configuration
+is not affected.
+
+Every probe goes through `MainWindow::FindLiveFrame`, which skips frames carrying the
+`kClosingProp` window property that `WM_CLOSE` sets FIRST, before the save and the pane teardown.
+A closing frame stays enumerable for seconds (`Document::Shutdown` waits up to 2 s per pane, the
+save can wait on the writer lock), and to a launch probing right then it looked like a live viewer:
+a handoff would block on a thread that had stopped pumping, and "another window is up" would
+suppress the session restore for a window that was about to be gone — closing the viewer and
+reopening it at once came up EMPTY. The probe is per DESKTOP and per window CLASS while the
+setting is per settings file: a copy running against another `PSV_SETTINGS_DIR` still counts as
+"a viewer up" and suppresses the restore of a launch on the user's own profile — accepted, the
+E2E suite refuses to run beside a user instance for the same reason. An unknown switch
+(`--help`, a typo) is not a plain launch either: it cold-starts exactly as it always did (the
+switch opens as the left "PDF" with an open error, the arguments after it still open), it is
+merely never OFFERED — handed to the running window as `<session left="…\--help"/>` it would
+replace the document on screen. And a `<session/>` naming a document a pane ALREADY shows
+leaves that pane alone, the way forward-search routing does: double-clicking the file the user is
+looking at brings the window forward and must not restart the view, the map and the worker.
+
+Serving a handoff goes through `AnnounceHandoff` (shared with the verbs and forward search): a
+minimized window is ACTIVATED by `SetForegroundWindow` but stays iconic, so it is de-iconified
+first — `IsIconic`-guarded, since `SW_RESTORE` would un-maximize a maximized one. It matters most
+for the bare `<session/>`, whose entire visible effect is the window coming back.
+
+While the setting is on, File ▸ New
+Window is not built into the menu at all (absent rather than greyed: a disabled entry has to
+explain itself, and here the setting already did) and `IDC_NEW_WINDOW` refuses, because Ctrl+N
+is a static `ACCEL` entry created once in `wWinMain` and would otherwise keep spawning the
+second window the setting rules out. An explicit `-new-window` still works: it is how File ▸ New
+Window spawns its child, and scripts may want it whatever the preference says.
+
+**File ▸ New Window** puts several viewers up at once, and so does simply starting the program
+again — which is why the `FindWindowW(kClassName)` probe `wWinMain` makes anyway also decides
+whether to restore the session. A window of our class already up means what the restore would
+reopen is on screen already, so the launch suppresses it exactly like `-new-window` does, with or
+without documents on the command line (restoring the panes the arguments do not name would
+duplicate those just as well). It is the same LAUNCH-scoped `startEmpty` and it must stay that
+way: `m_restoreSession` is the persisted preference, which `SaveSession` writes back. The one
+path that reads the saved session on a suppressed restore is the forward-search cold start, whose
+"the session already holds this pdf, prefer it" shortcut is gated on the effective answer —
+otherwise the request would park in a window that opens nothing.
+
+With several frames up, `FindWindowW(kClassName)` answers with exactly one of them (the first in
+z-order). For the Explorer verbs that is the
 right convention — the window the user was last in — but a forward search RETARGETS a pane, so
 handing it to a window that is not showing that pdf replaces the document it IS showing, and
 because the delivery raises that window the next build finds it first again: the mistake sticks
@@ -893,25 +1022,60 @@ why it survived to 0.9.1.
   Writers serialize best-effort through
   a lock file (`util/ScopedFileLock.h`; profile-ACL'd, crosses RDP logon sessions, no predictable
   kernel object name to pre-create), and an unserialized save is still safe: whole files win or
-  lose wholesale. The lock does not merge: two instances that loaded the same state are
-  last-close-wins, as they always were. Accepted trade-off: a downgrade round-trip drops keys the
+  lose wholesale. Accepted trade-off: a downgrade round-trip drops keys the
   older build does not know (versionless safe-default keys by contract).
-  File ▸ New Window turns that from a rarity into a normal state, so what it costs is worth
-  stating. Safe by construction: the per-slot DOCUMENTS (an empty window seeds `m_fallback` from
-  the session it loaded and `SaveSession` writes those back untouched, so it never blanks the
-  stored panes), the atomic swap, the per-pid temp sweep and the HKCU verb lock. Genuinely lost,
-  rolled back to what the other window loaded at ITS start: the sync-point memory
-  (`[sync-points]`, hand-placed work with no other copy), the MRU lists, and every Options value
-  including the language - which also visibly DIFFERS between two live windows, `g_lang` being
-  per process with no cross-process notification. Documented, not synchronized: a broadcast would
-  reopen "which live state travels" for every setting.
+  File ▸ New Window turns two live windows from a rarity into a normal state, so what that costs
+  is worth stating. Safe by construction: the per-slot DOCUMENTS (an empty window seeds
+  `m_fallback` from the session it loaded and `SaveSession` writes those back untouched, so it
+  never blanks the stored panes), the atomic swap, the per-pid temp sweep and the HKCU verb lock.
+  Still last-writer-wins, and rolled back to what the other window loaded at ITS start: every
+  SCALAR option, including the language - which also visibly DIFFERS between two live windows,
+  `g_lang` being per process with no cross-process notification. Documented, not synchronized: a
+  broadcast would reopen "which live state travels" for every setting.
+- The three LIST-shaped settings are the exception, because a rollback there DESTROYS work rather
+  than reverting a preference: the sync-point memory (`[sync-points]`, hand-placed and with no
+  other copy) and the two MRU lists. `AppSettings::Save` MERGES them, inside the writer lock it
+  already takes - the re-read and the rename are then one critical section, so nothing can land
+  between them and be overwritten, and `Load`'s "no lock by design" symmetry still holds because
+  the read is the writer's own. Mine keep their order and their head position (what this window
+  just used is the most recent thing anybody knows about), the file's own entries follow, dedup is
+  case-insensitive on the key - the path for `[mru-files]`, the whole per-slot tuple for the other
+  two - and the result is capped like any other write.
+  The merge is THREE-WAY, against `ListSnapshot`: the lists as this process last agreed with the
+  file (what `Load` handed it, then whatever a save that returned true wrote). The baseline
+  classifies every entry: in ours and not in the baseline is OUR addition; in the file and not in
+  the baseline is THEIRS; in the baseline but gone from ours is OUR removal, never taken back
+  from the file; and in the baseline but gone from the FILE, while ours still holds it unchanged,
+  is THEIR removal, dropped here too. Without the last rule a Clear the Recent Lists, an MRU
+  entry dropped because its file is gone or an emptied sync map ("FORGET the session") made in
+  one window would be resurrected by any sibling that merely loaded the same lists earlier and
+  closed later; without the baseline at all, a plain union would undo every deletion. What lands
+  in the baseline after a save is what this object HELD, not the merged result: an entry that
+  survived the merge without being ours stays foreign next time, which is what stops a removal
+  from outliving itself as a permanent tombstone. A key on both sides keeps OUR payload, except
+  where ours still equals the baseline (we never touched it) and the file's differs - then the
+  window that did edit it keeps the edit. Nothing in the format carries a timestamp, so that is as
+  close to "newest wins" as it gets. For the payload-less lists ORDER is the only edit there is,
+  so a window whose common entries still stand exactly as the baseline had them adopts the
+  file's order (another window re-opened something), while one that reordered keeps its own.
+  ORDER is part of the contract also because the cap is nine and
+  any live MRU sits at it: additions (ours, then theirs) come first and the entries everybody
+  already had follow, or a window that never touched its full list would evict, at the cap, the
+  very entries the other one just recorded. A missing settings.ini reads as empty lists, and the
+  merge is told so (`theirsKnown`), or the first save of a fresh profile would take "they removed
+  everything" for an answer. Clear the Recent Lists re-baselines the two MRU lists from the file
+  before emptying them, so entries other windows added after this one loaded are cleared too and
+  not kept as somebody else's additions.
 - `AppSettings` is a class rather than an aggregate for one reason: the declared range of each
   field, and the two rules that span more than one (`normalRect` exists only with `hasPlacement`;
   two of the three-pane shares must leave room for the third), are an invariant of the TYPE, not a
   property of the file. `AppSettings::Normalize` is their single owner and BOTH paths run it, so a
   hand-edited file and an out-of-range caller are repaired by the same code: `Load` returns a
   normalized snapshot and `Save` serializes a normalized copy, leaving the caller's own object
-  untouched. Before that the clamps lived on the load path only, `Save` wrote whatever it was
+  untouched. "Every persisted path is rooted" is one of those invariants too, since the
+  entry-point absolutization: Normalize roots pane paths, MRU entries and sync-point keys on both
+  runs, which at Load doubles as the migration of files older builds wrote with relative paths.
+  Before that the clamps lived on the load path only, `Save` wrote whatever it was
   handed, and `MainWindow` re-checked three of them by hand. The data members stay public: there is
   no other invariant here, so getters would add a call layer and protect nothing.
 - **Security model for the settings file, declared:** the settings DIRECTORY is the boundary,

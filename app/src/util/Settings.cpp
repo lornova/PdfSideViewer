@@ -34,6 +34,143 @@ constexpr PCWSTR kFindSection = L"find";
 // a placement that is nonsense rather than merely wrong.
 constexpr int kCoordLimit = 1'000'000;
 
+// GetFullPathNameW and not fs::absolute/canonical, same rationale as the other
+// sanctioned site (see CLAUDE.md conventions): lexical, collapses "..", unifies
+// separators, and never touches the disk - Normalize must not stat anything.
+// Too long or unresolvable: returned as-is, the same degradation every caller
+// of the MainWindow twin accepts.
+std::wstring RootedPath(const std::wstring& path) {
+    wchar_t buffer[1024];
+    const DWORD n = GetFullPathNameW(path.c_str(), ARRAYSIZE(buffer), buffer, nullptr);
+    return (n == 0 || n >= ARRAYSIZE(buffer)) ? path : std::wstring(buffer, n);
+}
+
+// ------------------------------------------------------- list merge (Save)
+
+// Paths compare case-insensitively, as everywhere else the app keys on one.
+bool SamePath(const std::wstring& a, const std::wstring& b) {
+    return lstrcmpiW(a.c_str(), b.c_str()) == 0;
+}
+bool SameKey(const std::wstring& a, const std::wstring& b) { return SamePath(a, b); }
+// Both tuple-keyed lists key on the SAME thing: one path per slot, the centre
+// included (it is empty in a two-pane entry, which then only matches another
+// two-pane one - a pair and a trio over the same outer documents are different
+// arrangements and must not collapse into each other).
+bool SameKey(const PerPane<std::wstring>& a, const PerPane<std::wstring>& b) {
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!SamePath(a[i], b[i]))
+            return false;
+    return true;
+}
+bool SameKey(const MruSession& a, const MruSession& b) { return SameKey(a.path, b.path); }
+bool SameKey(const SavedSyncPoints& a, const SavedSyncPoints& b) {
+    return SameKey(a.path, b.path);
+}
+// Payload = everything that is not the key. Only the sync-point memory has
+// one; for the two MRU lists the entry IS its key, so they never differ.
+bool SamePayload(const std::wstring&, const std::wstring&) { return true; }
+bool SamePayload(const MruSession&, const MruSession&) { return true; }
+bool SamePayload(const SavedSyncPoints& a, const SavedSyncPoints& b) {
+    return a.hadAuto == b.hadAuto && a.manual == b.manual;
+}
+
+template <typename T> const T* FindByKey(const std::vector<T>& v, const T& wanted) {
+    for (const T& e : v)
+        if (SameKey(e, wanted))
+            return &e;
+    return nullptr;
+}
+
+// `mine` and what the file holds, three-way merged against `base` (the lists
+// this process last agreed with the file), keyed, capped, most-recent-first.
+//
+// The baseline is what makes it a MERGE and not a union. It classifies every
+// entry on either side:
+//   - in mine, not in base       -> MY addition (this window recorded it)
+//   - in theirs, not in base     -> THEIR addition (another window did)
+//   - in base, missing from mine -> MY removal: never taken back from theirs
+//   - in base, missing from theirs, and mine still holds it UNCHANGED (same
+//     payload as the baseline) -> THEIR removal: dropped here too. Without this
+//     rule a Clear the Recent Lists, an MRU entry dropped for a missing file or
+//     an emptied sync map ("FORGET the session") done in one window would be
+//     resurrected by any sibling that merely loaded the same lists earlier and
+//     closes later. If mine DID change that entry, my edit wins over their
+//     deletion, the same tie-break as below.
+//   - on both sides -> MY payload, except where mine still equals the baseline
+//     and theirs differs: then I never touched it and whoever did keeps the
+//     edit. Nothing here has a timestamp, so that is as close to "newest wins"
+//     as the format gets.
+//
+// ORDER matters because the cap is 9 and any live MRU sits at it: additions
+// (mine, then theirs) come FIRST and only then the entries everybody already
+// had, in mine's order. Appending theirs after all of mine would let a window
+// that never touched its full list evict, at the cap, the very entries the
+// other window just recorded - the sync points it placed, the document it just
+// opened - which is the one loss the merge exists to prevent.
+//
+// `theirsKnown` = the file was really read: a missing or unreadable file yields
+// EMPTY lists, and treating that as "they removed everything" would wipe this
+// window's lists on the very first save of a fresh profile.
+template <typename T>
+std::vector<T> MergeList(const std::vector<T>& mine, const std::vector<T>& theirs,
+                         const std::vector<T>& base, bool theirsKnown) {
+    std::vector<T> additions;
+    std::vector<T> common;
+    for (const T& entry : mine) {
+        const T* wasMine = FindByKey(base, entry);
+        const T* theirEntry = FindByKey(theirs, entry);
+        if (!wasMine) {
+            additions.push_back(entry); // my addition
+            continue;
+        }
+        const bool untouched = SamePayload(entry, *wasMine);
+        if (!theirEntry) {
+            if (theirsKnown && untouched)
+                continue; // their removal of an entry I never changed
+            common.push_back(entry);
+            continue;
+        }
+        common.push_back(untouched && !SamePayload(*theirEntry, *wasMine) ? *theirEntry
+                                                                            : entry);
+    }
+    for (const T& entry : theirs) {
+        if (FindByKey(mine, entry) || FindByKey(base, entry))
+            continue; // already mine, or mine because I dropped it
+        additions.push_back(entry); // their addition
+    }
+    // For the payload-less lists ORDER is the only edit there is: re-opening
+    // an old entry moves it to the head. If this window did nothing to the
+    // common entries - they stand in exactly the order the baseline had them -
+    // then any difference in the FILE's order is the other window's doing and
+    // is adopted; a window that did reorder keeps its own order, the same
+    // "untouched side yields" rule as the payload above.
+    if (!common.empty()) {
+        std::vector<const T*> baseOrder;
+        for (const T& b : base)
+            if (FindByKey(common, b))
+                baseOrder.push_back(&b);
+        bool untouchedOrder = baseOrder.size() == common.size();
+        for (size_t i = 0; untouchedOrder && i < common.size(); ++i)
+            untouchedOrder = SameKey(common[i], *baseOrder[i]);
+        if (untouchedOrder) {
+            std::vector<T> reordered;
+            for (const T& t : theirs)
+                if (const T* c = FindByKey(common, t))
+                    reordered.push_back(*c);
+            for (T& c : common) // common entries the file no longer orders (kept: mine changed)
+                if (!FindByKey(theirs, c))
+                    reordered.push_back(std::move(c));
+            common = std::move(reordered);
+        }
+    }
+    std::vector<T> out = std::move(additions);
+    for (T& entry : common)
+        out.push_back(std::move(entry));
+    if (out.size() > kMruMaxEntries)
+        out.resize(kMruMaxEntries);
+    return out;
+}
+
 // --------------------------------------------------------------- locations
 
 // Dynamically sized: an environment value longer than a fixed buffer must NOT
@@ -557,9 +694,42 @@ void AppSettings::Normalize() {
         mruSessions.resize(kMruMaxEntries);
     if (syncPoints.size() > kMruMaxEntries)
         syncPoints.resize(kMruMaxEntries);
+    // Every persisted path is ROOTED - a range like the numeric ones above: a
+    // relative path only means something against the directory of the launch
+    // that typed it. New paths arrive absolute (every entry point absolutizes
+    // since the relative-argument fix), so on Save this is a no-op re-check;
+    // on Load it is the MIGRATION of a settings.ini an older build wrote with
+    // relative paths, which until then broke the "already in the saved
+    // session" branch of a cold forward search (the sibling pane was silently
+    // dropped) and left the sync-point memory keyed by strings no rooted
+    // CurrentSession would ever match again. Load runs before anything can
+    // move the working directory, so a legacy entry resolves against the same
+    // base its own fs::exists probe would have used. Empty stays empty: "" is
+    // "no document/slot", and GetFullPathNameW would turn it into the
+    // directory itself.
+    const auto root = [](std::wstring& p) {
+        if (!p.empty())
+            p = RootedPath(p);
+    };
+    for (PaneSettings& pane : panes)
+        root(pane.path);
+    for (std::wstring& file : mruFiles)
+        root(file);
+    for (MruSession& entry : mruSessions)
+        for (std::wstring& p : entry.path)
+            root(p);
+    for (SavedSyncPoints& entry : syncPoints)
+        for (std::wstring& p : entry.path)
+            root(p);
 }
 
 AppSettings AppSettings::Load() {
+    bool unused = false;
+    return Load(unused);
+}
+
+AppSettings AppSettings::Load(bool& fileRead) {
+    fileRead = false;
     AppSettings s;
     const std::wstring path = SettingsPath();
     if (path.empty())
@@ -571,7 +741,9 @@ AppSettings AppSettings::Load() {
     // otherwise be re-persisted by the next SaveSession and turn permanent -
     // which is why coherence lives in the writer plus this one read, not in a
     // reader-side lock that could time out.
-    const IniData ini = ParseIni(ReadWholeFile(path));
+    const std::wstring raw = ReadWholeFile(path);
+    fileRead = !raw.empty(); // a settings.ini this app wrote is never empty (BOM + keys)
+    const IniData ini = ParseIni(raw);
     s.hasPlacement = ReadInt(ini, kWindowSection, L"hasPlacement", 0) != 0;
     // The four keys are clamped INDIVIDUALLY here, before they are added: the
     // range itself is Normalize's, but the sums below have to be defined first.
@@ -599,6 +771,7 @@ AppSettings AppSettings::Load() {
     s.showTicks = ReadInt(ini, kSyncSection, L"showTicks", 1) != 0;
     s.scrollMode = ReadInt(ini, kWindowSection, L"scrollMode", 0);
     s.restoreSession = ReadInt(ini, kWindowSection, L"restoreSession", 1) != 0;
+    s.singleInstance = ReadInt(ini, kWindowSection, L"singleInstance", 0) != 0;
     s.wheelLines = ReadInt(ini, kWindowSection, L"wheelLines", 0);
     s.outlineWidth = ReadInt(ini, kWindowSection, L"outlineWidth", 260);
     s.rebarLocked = ReadInt(ini, kWindowSection, L"rebarLocked", 1) != 0;
@@ -658,23 +831,38 @@ AppSettings AppSettings::Load() {
     return s;
 }
 
-bool AppSettings::Save() const {
+bool AppSettings::Save(const ListSnapshot& base) const {
     const std::wstring target = SettingsPath();
     if (target.empty())
         return false;
-    // Best-effort serialization ONLY, and deliberately short: the whole-file
-    // swap below makes even an unserialized save safe (each writer builds its
-    // own complete file, so the rename wins or loses wholesale and no
-    // interleaving is possible). What the lock does NOT do is merge: two
-    // instances that loaded the same state and both save are last-close-wins,
-    // exactly as they were before it existed. Failing to acquire it therefore
-    // does not discard the save.
+    // Serialization is best-effort and deliberately short: the whole-file swap
+    // below makes even an unserialized save safe (each writer builds its own
+    // complete file, so the rename wins or loses wholesale and no interleaving
+    // is possible), so failing to acquire the lock does not discard the save.
+    // What it DOES buy, now that two live windows are ordinary, is the merge
+    // below: the re-read and the rename that follows it are one critical
+    // section against other writers, so no addition can land in between and be
+    // overwritten. Everything outside those three lists stays last-writer-wins.
     const ScopedFileLock lock(SettingsLockPath(), 1000);
     // Normalized on a COPY: what the file receives obeys the same ranges Load
     // enforces, so no save can persist a value the next start would refuse,
     // while the caller's own object is left exactly as it handed it over.
     AppSettings s = *this;
     s.Normalize();
+    // The reader takes no lock by design; here it is the WRITER's own read,
+    // inside its critical section, so the symmetry stated on Load still holds.
+    // An unacquired lock leaves this a plain best-effort merge - still better
+    // than the wholesale rollback it replaces.
+    // A missing file (first save of a profile, or one wiped by hand) - or one
+    // that could not be read in full right now (a sharing violation, an ACL) -
+    // yields empty lists, which the merge must NOT take for "the other side
+    // removed everything": theirsKnown comes from the SAME read, so there is
+    // no gap between "does it exist" and "what did we get".
+    bool theirsKnown = false;
+    const AppSettings onDisk = Load(theirsKnown);
+    s.mruFiles = MergeList(s.mruFiles, onDisk.mruFiles, base.mruFiles, theirsKnown);
+    s.mruSessions = MergeList(s.mruSessions, onDisk.mruSessions, base.mruSessions, theirsKnown);
+    s.syncPoints = MergeList(s.syncPoints, onDisk.syncPoints, base.syncPoints, theirsKnown);
     // Trade-off, accepted: a whole-file rewrite drops keys this build does
     // not know, so a DOWNGRADE round-trip loses a newer version's additions
     // (they are versionless safe-default keys by contract).
@@ -696,6 +884,7 @@ bool AppSettings::Save() const {
     ini.Set(kWindowSection, L"language", s.language);
     ini.SetInt(kWindowSection, L"scrollMode", s.scrollMode);
     ini.SetBool(kWindowSection, L"restoreSession", s.restoreSession);
+    ini.SetBool(kWindowSection, L"singleInstance", s.singleInstance);
     ini.SetInt(kWindowSection, L"wheelLines", s.wheelLines);
     ini.SetInt(kWindowSection, L"outlineWidth", s.outlineWidth);
     ini.SetBool(kWindowSection, L"rebarLocked", s.rebarLocked);

@@ -1,6 +1,8 @@
 #include "MainWindow.h"
 #include "framework.h"
 #include "util/IpcXml.h"
+#include "util/ScopedFileLock.h"
+#include "util/Settings.h" // UserLockDirectory, and the single-instance answer
 #include "util/ShellIntegration.h"
 
 #include <commctrl.h>
@@ -64,7 +66,7 @@ bool ClaimForwardSearch(const ForwardSearchRequest& req) {
     const ULONGLONG deadline = GetTickCount64() + kBudgetMs;
     HWND w = nullptr;
     for (int i = 0; i < kMaxWindows; ++i) {
-        w = FindWindowExW(nullptr, w, MainWindow::kClassName, nullptr);
+        w = MainWindow::FindLiveFrame(w); // a closing frame is not a candidate
         if (!w)
             return false;
         const ULONGLONG now = GetTickCount64();
@@ -81,6 +83,35 @@ bool ClaimForwardSearch(const ForwardSearchRequest& req) {
 // instance; the caller cold-starts on failure so the verb always lands.
 bool SendOpenDocument(HWND target, int slot, const std::wstring& path) {
     return SendIpcPayload(target, IpcXml::BuildOpen(slot, path));
+}
+
+// Offer a PLAIN relaunch (no switch: nothing, or up to three positional paths)
+// to the running window as ONE command. Whether it is served is the receiver's
+// call - the [window] singleInstance setting lives there, and only its LIVE
+// copy is current: the file holds whichever answer was last WRITTEN (a change
+// is written immediately, but a save can fail, and with several windows up the
+// last writer need not be the window this request reaches). A build older than
+// <session/> rejects the unknown element, so the degradation is the same cold
+// start as a decline, and the default (several instances) needs no special
+// case at all.
+//
+// Absolutizing here is the PAYLOAD's own guarantee, not the only one: the
+// positional arguments were already absolutized where they were read, and the
+// receiver resolves nothing (it has its own working directory). Keeping it
+// makes that a property of the message rather than of one caller. If a path
+// cannot be resolved the handoff is skipped whole - a partial pane set is not
+// what the user asked for, and the cold start still opens what it was given.
+bool SendSession(HWND target, const PerPane<std::wstring>& files) {
+    PerPane<std::wstring> absolute;
+    for (int slot = 0; slot < kPaneSlots; ++slot) {
+        const std::wstring& path = files[static_cast<size_t>(slot)];
+        if (path.empty())
+            continue;
+        absolute[static_cast<size_t>(slot)] = Absolutize(path.c_str());
+        if (absolute[static_cast<size_t>(slot)].empty())
+            return false;
+    }
+    return SendIpcPayload(target, IpcXml::BuildSession(absolute));
 }
 
 } // namespace
@@ -113,6 +144,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR,
         PerPane<std::wstring> files;
         std::optional<ForwardSearchRequest> forward;
         bool startEmpty = false; // -new-window, see the branch below
+        // No switch at all: the launch the single-instance handoff is about.
+        // A failure to read the command line leaves it false on purpose - a
+        // launch whose arguments are unknown must not be handed over as one
+        // that named no documents.
+        bool plainLaunch = false;
         int argc = 0;
         if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
             std::wstring first = argc > 1 ? argv[1] : L"";
@@ -150,7 +186,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR,
                                                                                  : kSlotLeft;
                 std::wstring path = argc >= 3 ? Absolutize(argv[2]) : std::wstring();
                 if (!path.empty()) {
-                    if (HWND running = FindWindowW(MainWindow::kClassName, nullptr)) {
+                    if (HWND running = MainWindow::FindLiveFrame()) {
                         if (SendOpenDocument(running, slot, path)) {
                             LocalFree(argv);
                             return 0;
@@ -173,7 +209,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR,
                             LocalFree(argv);
                             return 0;
                         }
-                        if (HWND running = FindWindowW(MainWindow::kClassName, nullptr)) {
+                        if (HWND running = MainWindow::FindLiveFrame()) {
                             if (SendForwardSearch(running, req)) {
                                 LocalFree(argv);
                                 return 0;
@@ -197,16 +233,115 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR,
                 // the positional branch below is skipped entirely.
                 startEmpty = true;
             } else {
-                for (int i = 0; i < static_cast<int>(std::size(kCliSlotOrder)); ++i)
-                    if (argc > i + 1)
-                        files[static_cast<size_t>(kCliSlotOrder[i])] = argv[i + 1];
+                // Positional arguments (Beyond Compare's left right [center]).
+                // Absolutized HERE, exactly like the verbs' and forward
+                // search's operands: a relative path only means something
+                // against the directory THIS launch started in, and this is
+                // the last moment that directory is reliably it. Every
+                // consumer wants the rooted form long before any save - the
+                // pane's own path feeds the forward-search claim
+                // (PaneShowingDocument), the MRU and sync-point keys, and the
+                // single-instance payload. AppSettings::Normalize also roots
+                // every path it loads or saves (that is the LEGACY-file
+                // migration), but a save necessarily runs later, against
+                // whatever the directory is by then. Absolutize returns empty
+                // when it cannot (an over-long path), where the raw argument
+                // is still the best guess and fails no worse than before.
+                for (int i = 0; i < static_cast<int>(std::size(kCliSlotOrder)); ++i) {
+                    if (argc <= i + 1)
+                        continue;
+                    std::wstring full = Absolutize(argv[i + 1]);
+                    files[static_cast<size_t>(kCliSlotOrder[i])] =
+                        full.empty() ? std::wstring(argv[i + 1]) : std::move(full);
+                }
+                // A plain launch - the one the single-instance handoff is
+                // about - is a bare relaunch (argc == 1) or documents ONLY.
+                // An argv[1] that starts with '-' is an UNKNOWN switch (a
+                // typo, "--help", a flag from some future build): it has
+                // always degraded to a cold start that opens it as the left
+                // "PDF" (an open error) and still opens the arguments after
+                // it, and that is kept - what it must NOT become is a plain
+                // launch handed to the running window as
+                // <session left="...\--help"/>, replacing the document that
+                // window is showing. So it cold-starts exactly as before, it
+                // is merely never OFFERED. A file name that really begins
+                // with a dash pays the same: no handoff, ordinary open.
+                plainLaunch = argc == 1 || argv[1][0] != L'-';
             }
             LocalFree(argv);
         }
 
+        // ONE probe, two questions - it cannot see us either way, our own
+        // window is created below. LIVE frames only: one that is closing
+        // would neither serve a handoff (its thread has stopped pumping) nor
+        // still be on screen by the time we are, so it must not count as "a
+        // viewer is up" for the restore suppression below either.
+        HWND running = MainWindow::FindLiveFrame();
+
+        // The preference, read ONCE by the sender and for two things only:
+        // whether to offer a plain relaunch at all, and whether to serialize
+        // its own cold start. Whether an offer is SERVED stays the receiving
+        // window's live call. Reading it here is what keeps the DEFAULT free:
+        // with several instances allowed, a launch never pays a synchronous
+        // SendMessageTimeout to a window whose thread may be busy (a save on
+        // the writer lock, a wedged worker) just to be told no. The file is
+        // current enough for that: a change is written the moment it is made,
+        // and the one stale case (a save that failed) costs an offer that is
+        // declined, or a wait, never a mis-served handoff.
+        const bool singleInstance = plainLaunch && AppSettings::Load().singleInstance;
+
+        // First: does that window want this launch? Only a plain relaunch is
+        // offered (the verbs and forward search have handoffs of their own,
+        // and -new-window is a demand for a second window).
+        if (running && singleInstance && SendSession(running, files))
+            return 0;
+
+        // Nobody to ask - but a COLD start is not atomic: the probe above and
+        // the CreateWindowExW inside Create are hundreds of milliseconds
+        // apart, so launches that overlap (three PDFs selected in Explorer and
+        // opened together) all see no window and all start one, which is
+        // precisely the duplicate single instance exists to prevent. The
+        // losers are made to WAIT: the lock is held across Create, where the
+        // frame appears, and the re-probe under it then finds the winner's
+        // window and hands over as usual. A timeout degrades to the
+        // unserialized behaviour, which is what every build did before.
+        //
+        // Scoped to the setting: the default arrangement never pays for a lock
+        // it has no use for.
+        std::optional<ScopedFileLock> launchLock;
+        if (singleInstance && !running) {
+            const std::wstring lockDir = UserLockDirectory();
+            if (!lockDir.empty())
+                launchLock.emplace(lockDir + L"\\launch.lock", 3000);
+            running = MainWindow::FindLiveFrame();
+            if (running && SendSession(running, files))
+                return 0;
+        }
+
+        // Otherwise we are starting a window, and a viewer already up makes the
+        // session restore a DUPLICATION: what it would reopen is on screen in
+        // that window already. So every launch that finds one suppresses the
+        // restore exactly like -new-window, whatever started us - Explorer, the
+        // Start menu, a file association, or a verb / forward search / session
+        // handoff that was declined or failed (hung instance, mixed protocol
+        // version, elevated receiver behind UIPI). Documents on the command
+        // line do not change the answer: they name the panes they name, and
+        // restoring the ones they do not would duplicate those just as well.
+        //
+        // LAUNCH-scoped, like every producer of this flag: the persisted
+        // preference is MainWindow::m_restoreSession, which SaveSession writes
+        // back, so nothing here may reach it.
+        if (running)
+            startEmpty = true;
+
         MainWindow window;
         if (!window.Create(hInstance, nCmdShow, std::move(files), std::move(forward), startEmpty))
             return 1;
+        // The frame exists now, so a launch waiting on the lock can see it.
+        // Released HERE and not by scope: the message loop below runs for the
+        // lifetime of the window, and holding it that long would turn the
+        // serialization into "one launch per session".
+        launchLock.reset();
 
         const ACCEL accels[] = {
             {FCONTROL | FVIRTKEY, 'O', IDC_OPEN_LEFT},

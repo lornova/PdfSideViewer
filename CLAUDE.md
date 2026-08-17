@@ -141,16 +141,36 @@ switch. Walk panes with `for (slot...) if (SlotOn(slot))` (visual order) or `For
 assume two. Everything that names a pane is a PaneSlot: the `-open-*` verbs (an inactive slot
 switches the mode ON, so a verb always lands) and the pane child ids
 (`kPaneChildIdBase + slot`, so left 100, center 101, right 102 - the E2E scripts address them by
-`GetDlgItem`). Second-instance handoffs (Explorer verbs AND forward search) travel as ONE
-versioned XML payload over WM_COPYDATA (`util/IpcXml.*`, dwData 'PSVX', XmlLite on both ends: OS
-component, no COM init, DTD prohibited plus a depth cap on hostile input): the slot is the WORD
-`left`/`center`/`right` (= `kSlotKeys`), never an integer, and an unknown version/command is
-simply UNHANDLED, so the sender cold-starts and a mixed-version handoff degrades to a new window
-instead of mis-slotting. Structural checks (shape, caps, closed vocabulary) live in
-`IpcXml::Parse`; SEMANTIC checks (rooted paths, line range, active-set slot) stay in
-`MainWindow::HandleCopyData`. With several windows up (File ▸ New Window) `FindWindowW` names
-only the topmost, which is the right convention for the verbs but not for forward search (it
-RETARGETS a pane, so the wrong window loses its document, and the delivery raises that window so
+`GetDlgItem`). Second-instance handoffs (Explorer verbs, forward search AND a plain relaunch)
+travel as ONE versioned XML payload over WM_COPYDATA (`util/IpcXml.*`, dwData 'PSVX', XmlLite on
+both ends: OS component, no COM init, DTD prohibited plus a depth cap on hostile input): the slot
+is the WORD `left`/`center`/`right` (= `kSlotKeys`), never an integer, and an unknown
+version/command is simply UNHANDLED, so the sender cold-starts and a mixed-version handoff
+degrades to a new window instead of mis-slotting. `<session/>` is the whole LAUNCH
+(`[window] singleInstance`, off by default): one command for the slots the launch NAMES (the
+others keep what they show, like the cold start and a partial drop), since three
+`<open/>` sends would be three retargets, three MRU entries and three sync-map clears for one
+action; no attributes at all means "just come to the front"; the payload carries ABSOLUTE paths
+(positional arguments are absolutized where `wWinMain` reads them - every live comparison and
+key wants the rooted form long before any save - and the receiver resolves
+nothing) and the RECEIVER decides whether to serve it, because the file can only be as current
+as the last write while `m_singleInstance` always is. Two consequences that are NOT optional:
+the Options dialog persists a change to that one setting immediately (the process a decline
+cold-starts reads the file, and would otherwise re-adopt - and re-persist - the role the user just
+turned off), and a plain cold start serializes on `launch.lock` in `UserLockDirectory()`, held
+across `Create` and released as soon as the frame exists, because the probe and the window are
+~200 ms apart and simultaneous launches would each start one. The SENDER reads the preference
+once, to decide whether to OFFER at all and whether to serialize itself (so the default never
+pays a synchronous send to a busy window); serving stays the receiver's. Every probe is
+`MainWindow::FindLiveFrame`: a frame that set `kClosingProp` at `WM_CLOSE` is enumerable for
+seconds but is neither a receiver nor "a viewer up", and treating it as one made close-and-reopen
+come up empty. An unknown switch is not a plain launch (it must never be handed over as a
+document), and a `<session/>` naming what a pane already shows leaves that pane alone.
+Structural checks (shape, caps, closed vocabulary) live in `IpcXml::Parse`; SEMANTIC checks
+(rooted paths, line range, active-set slot) stay in `MainWindow::HandleCopyData`. With several
+windows up (File ▸ New Window) `FindWindowW` names only the topmost, which is the right convention
+for the verbs but not for forward search (it RETARGETS a pane, so the wrong window loses its
+document, and the delivery raises that window so
 the next build picks it again): the sender therefore offers `<forwardprobe/>` to each frame in
 z-order first, taken only by a window whose pane already holds that pdf and declined before any
 foregrounding, then falls back to the plain `<forward/>`. It is a new ELEMENT, never an attribute
@@ -188,11 +208,25 @@ declared security model: the settings DIRECTORY is the boundary, so a per-file D
 does NOT survive a save, and since `[synctex] inverse` is trusted input that reaches
 ShellExecute/CreateProcess, whoever can write the directory can run code as the user - which is
 why an ELEVATED instance refuses inverse search outright and the manifest pins asInvoker),
+the three LIST-shaped fields (`[mru-files]`, `[mru-pairs]`, `[sync-points]`) are the ONE
+thing a save merges rather than overwrites, inside that same lock: a rollback there destroys
+hand-placed work instead of reverting a preference. The merge is three-way against
+`ListSnapshot`, the lists this process last agreed with the file (`MainWindow::m_listsAtLoad`,
+advanced only by a save that returned true), because a plain union cannot tell an entry another
+window ADDED from one this window REMOVED - and Clear the Recent Lists, a dropped missing file
+and an emptied sync map all have to keep meaning what they say, in BOTH directions: an entry the
+file dropped while ours still equals the baseline is THEIR removal and goes too; additions rank
+before the entries everybody had, or a full list evicts what a sibling just recorded at the cap;
+a missing file is not "they removed everything" (`theirsKnown`); Clear re-baselines the two MRU
+lists from the file first;
 cleanup RECONSTRUCTS the names our OWN pid can
 produce (`settings.ini.<pid>.<0..63>.tmp`) and deletes those, matching nothing and dating
 nothing: a foreign temp is never touched, which is the accepted cost of having no name grammar
 and no staleness clock. Ranges live in `AppSettings::Normalize`, run by BOTH Load and Save
-(on a copy), so no save can persist a value the next start would refuse. Load reads the whole
+(on a copy), so no save can persist a value the next start would refuse; Normalize also ROOTS
+every persisted path (panes, MRU, sync-point keys) - new ones arrive absolute from every entry
+point, so this is the load-time MIGRATION of relative-era files, and the reason no MainWindow
+save site normalizes anything itself. Load reads the whole
 file through ONE handle - dozens of independent profile reads are individually coherent but can
 straddle a concurrent swap, and the hybrid would be re-persisted; writers serialize best-effort
 via a lock file, `util/ScopedFileLock.h`, chosen over a named mutex: profile ACL, crosses RDP
@@ -209,12 +243,27 @@ menu/toolbar checked state (`UpdateCommandUi`).
   and so moves with the scroll: it has its own `UpdateSyncPointButton`, change-guarded against
   a cached 0/1 so an unchanged answer sends no `TB_CHECKBUTTON`. Anything else that needs the
   scroll position in the chrome belongs there too, never in `UpdateCommandUi`.
-- A launch-scoped suppression of the session restore (File ▸ New Window, `-new-window`) must
-  NEVER reuse `m_restoreSession`: `SaveSession` persists that member, so the suppression would
-  turn into the user's preference. `Create` takes `startEmpty` and derives a local effective
-  flag. The saved WINDOWPLACEMENT is skipped on `startEmpty` specifically, not on the effective
-  flag: a restore-less launch still applies it today, and a second window landing pixel-exactly
-  on the first reads as "New Window closed my documents".
+- A launch-scoped suppression of the session restore (File ▸ New Window and `-new-window`, plus
+  ANY launch that finds a LIVE window of `kClassName` already up: what the restore would reopen is
+  on screen already) must NEVER reuse `m_restoreSession`: `SaveSession` persists that member, so the
+  suppression would turn into the user's preference. `Create` takes `startEmpty` and derives a
+  local effective flag. The saved WINDOWPLACEMENT is skipped on `startEmpty` specifically, not on
+  the effective flag: a restore-less launch still applies it today, and a second window landing
+  pixel-exactly on the first reads as "New Window closed my documents". Anything else that reads
+  the saved session must be gated on the EFFECTIVE flag - the forward-search cold start's "the
+  session already holds this pdf" shortcut would otherwise park a request in a window that opens
+  nothing.
+- `m_fallback` holds a launch SEED for every slot (filled from the saved sections whatever
+  `restore` says, so a restore-less window cannot blank the stored panes at its own
+  `SaveSession`), and the centre slot ALSO holds the park a shrink writes. Only a park may be
+  reopened when the mode grows back to three, and only `m_centerParked` tells the two apart:
+  launch-scoped, initialized to "this launch ADOPTED the saved session" (the effective restore
+  AND no command-line documents: with `anyFile` the CLI wins and none of the session is on
+  screen), set by the shrink when it really parks something, cleared with the fallbacks by Close
+  Session. Callers that fill the centre themselves (Open Centre, the `-open-center` and
+  `<session/>` handoffs, a three-file drop, a three-document recent session) pass
+  `SetPaneCount(3, false)`, or the park opens - worker, watcher and an MRU entry - just to be
+  replaced; only View > Three Panes wants the reopen.
 - The pane header strip is painted OVER content that hit testing still reaches (`ContentOrigin`
   shifts by `HeaderPx`, `PageLayout::HitTest` has no viewport clip), so every input entry point
   tests `InHeaderStrip` first and does nothing there. Only the in-flight selection drag keeps

@@ -1,25 +1,29 @@
 #pragma once
 
+#include "PaneSlots.h"
 #include "framework.h"
 
 #include <optional>
 #include <vector>
 
 // XML-over-WM_COPYDATA protocol between PdfSideViewer instances: the Explorer
-// verbs and -forward-search spawn a short-lived second instance that hands the
-// request to the running one. One dwData magic covers every command; the
-// payload is a small UTF-16 XML document built and parsed with XmlLite (in the
-// OS since Vista, no COM init required, DTD processing prohibited):
+// verbs, -forward-search and a plain relaunch spawn a short-lived second
+// instance that hands the request to the running one. One dwData magic covers
+// every command; the payload is a small UTF-16 XML document built and parsed
+// with XmlLite (in the OS since Vista, no COM init required, DTD processing
+// prohibited):
 //
 //   <psv v="1"><open slot="center" path="C:\doc\b.pdf"/></psv>
 //   <psv v="1"><forward tex="C:\doc\a.tex" line="123" pdf="C:\doc\a.pdf"/></psv>
 //   <psv v="1"><forwardprobe tex="…" line="123" pdf="…"/></psv>
+//   <psv v="1"><session left="C:\doc\a.pdf" right="C:\doc\b.pdf"/></psv>
 //
 // The third is the multi-window claim form of the second (see ForwardCommand).
 // Adding it as an ELEMENT rather than an attribute is what makes it safe
 // against older builds: they reject the unknown element, so the sender falls
 // through to <forward>, while an unknown attribute would have been ignored and
-// the probe would have been served as a real request.
+// the probe would have been served as a real request. The fourth is a whole
+// LAUNCH (see SessionCommand) and is a new element for the same reason.
 //
 // The slot travels as a WORD (kSlotKeys), never a PaneSlot integer: a word
 // cannot be reinterpreted if the enum ever renumbers. v versions the whole
@@ -58,10 +62,24 @@ struct ForwardCommand {
     bool onlyIfOpen = false;
 };
 
+// A plain relaunch of the executable, handed over whole when the running
+// window is set to be REUSED ([window] singleInstance). The pane set travels
+// as ONE command: the command line carries up to three positional paths, and
+// three separate <open> sends would be three independent retargets, three MRU
+// recordings and three sync-map clears for what the user did once. Every slot
+// is optional and an absent one is left alone, so a relaunch with no arguments
+// at all (the Start menu, the taskbar, double-clicking the exe) asks for
+// nothing but the window itself. The attribute names ARE kSlotKeys, like the
+// slot word of <open>.
+struct SessionCommand {
+    PerPane<std::wstring> path; // empty = that slot was not named
+};
+
 // Exactly one member is engaged.
 struct Command {
     std::optional<OpenCommand> open;
     std::optional<ForwardCommand> forward;
+    std::optional<SessionCommand> session;
 };
 
 // Serialized payloads ready for COPYDATASTRUCT; empty on failure (the caller
@@ -73,6 +91,13 @@ std::vector<BYTE> BuildForward(const std::wstring& tex, int line, const std::wst
 // receiver would take the probe as an ordinary forward search and hijack it,
 // while an unknown ELEMENT is rejected and the sender falls back.
 std::vector<BYTE> BuildForwardProbe(const std::wstring& tex, int line, const std::wstring& pdf);
+// The whole launch, for the single-instance handoff. Paths must already be
+// ABSOLUTE: the receiver resolves nothing, having its own working directory.
+// Every empty slot is simply omitted, so an argument-less relaunch is a bare
+// <session/> - a request to come to the front. Whether it is SERVED is the
+// receiver's decision and never the sender's: settings.ini is what the sender
+// could read, and the running window's live answer is the current one.
+std::vector<BYTE> BuildSession(const PerPane<std::wstring>& paths);
 
 // Structural parse of a received payload. Everything is copied out before
 // returning: WM_COPYDATA buffers die when the handler returns.

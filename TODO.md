@@ -21,20 +21,30 @@
 
 ## Improvements
 
-- Now that File ▸ New Window makes two live instances ordinary, two windows closing in sequence
-  roll the settings back to what the survivor loaded at its own start. The documents are safe by
-  construction (`m_fallback`), but the sync-point memory and the MRU lists are not, and they are
-  list-shaped, so they could be MERGED instead: inside `AppSettings::Save`, under the writer lock
-  it already takes, re-`Load` the file and union the three list fields (most-recent-first,
-  case-insensitive dedup, capped) before serializing. It changes the stated "the lock does not
-  merge" contract in `docs\DESIGN.md`, though not `Load`'s "no lock by design" symmetry: the read
-  would be the writer's own, holding the lock. Not worth doing for the scalar options, and the
-  language divergence between two live windows has no cheap answer at all.
 - The Explorer verbs could get the same treatment as forward search: an `openprobe` round that
   prefers, in z-order, the first window whose target slot is EMPTY. With one window it is a
   no-op, so nothing changes for the common case. Deferred because, unlike forward search, the
   verbs have no semantically right target - only a convention - and "the window you were last
-  in" is already a defensible one.
+  in" is already a defensible one. It would also be the honest answer for `<session/>`, whose
+  single-instance handoff retargets whichever window is topmost for exactly the same reason.
+- Named sessions, ideally before 1.0, but only if a SIMPLE UI carries them: the moment it wants a
+  list with buttons it has become the session manager below, and that is post-1.0. The motive is
+  that File ▸ Recent Sessions is unusable in practice. `PathCompactPathExW` gets a 24-character
+  budget per path in a three-document entry and compacts the MIDDLE, which is the directory, that
+  is the only part telling two entries apart when the same file names live in several folders: the
+  submenu shows nine rows of identical text. On top of that every COMPLETE arrangement is recorded
+  by itself, transient ones included (the pair that existed while a trio was being assembled), the
+  cap is nine, and nothing can keep the one entry that matters. A shape that would do: File ▸ Save
+  Session As... (one edit box, next to Close Session) plus a Named Sessions submenu dispatched as a
+  range like the MRU, over a new `[sessions]` section shaped exactly like `[mru-pairs]`
+  (`kSlotKeys`, optional centre, an entry whose arity does not match the arrangement is dropped).
+  Saving over an existing name replaces it, which is what keeps a delete button out of the dialog.
+  Manual sync points come along for free: they are keyed by the path tuple in `[sync-points]` and
+  the reopen restores them through the pathChanged flow. Two costs to weigh before starting: every
+  new string is 14 languages wide, and the single-digit mnemonic caps a menu at nine entries, which
+  is a poor cap for a list the user curates. The menu LABEL is worth fixing on its own either way,
+  and independently of all this: strip the prefix common to the entries, or show the file names and
+  put the full paths in the item tooltip.
 - At standard DPI (100% scaling), the toolbar buttons in the find bar overlay look bold and not
   very legible. The likely cause is in `util\GlyphIcons.cpp`: both paths draw WHITE text on a
   BLACK DIB with `ANTIALIASED_QUALITY` and then use the grey value as the alpha coverage, but
@@ -66,6 +76,10 @@
 
 ## New features (post-1.0)
 
+- Session manager: a UI to organize the saved sessions, in the spirit of Beyond Compare's sessions
+  panel - a list with rename, delete and reordering, what each entry holds, and an "update from
+  this window" action. It is also where the recent list stops being a menu: recents become one
+  auto-maintained group beside the named ones, which answers the label problem a submenu cannot.
 - Touchpad support.
 - Dark reading mode.
 - Large-document scalability (opening is O(n) in the page count, the layout hits float precision
