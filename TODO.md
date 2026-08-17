@@ -11,13 +11,30 @@
   which has neither a step budget nor any way of being aborted, so the pane freezes: its worker
   also serves renders, and nothing short of closing the application recovers it (that much works,
   because `Document::Shutdown` detaches the wedged worker after two seconds and the session is
-  still saved). A real fix needs either a step budget in the matcher or a search that runs
-  somewhere killable. Reported upstream on 2026-08-06, both on the Artifex Bugzilla: a work budget
-  in the mujs matcher ([bug 709616](https://bugs.ghostscript.com/show_bug.cgi?id=709616)) and an
-  `fz_cookie` on the MuPDF search API, which would at least make a long search abortable
-  ([bug 709617](https://bugs.ghostscript.com/show_bug.cgi?id=709617)). Until one of them lands,
-  any local fix means patching `vendor\mupdf\thirdparty\mujs\regexp.c`, which is not tracked in
-  git and would have to be re-applied at every MuPDF bump.
+  still saved). Reported upstream on 2026-08-06, both on the Artifex Bugzilla, and both halves
+  now have upstream code (status as of 2026-08-17):
+  - [bug 709616](https://bugs.ghostscript.com/show_bug.cgi?id=709616) (mujs work budget) is
+    RESOLVED FIXED: mujs commit `e25a3977` adds a per-call `REG_RUNAWAY` flag to `regexec`
+    (`REG_MAXRUN = 1<<20` instructions, then -1). It is OPT-IN per call and MuPDF's
+    `find_regexp` in `source/fitz/stext-search.c` still passes only `REG_NOTBOL`, so the search
+    path stays unprotected until MuPDF bumps its mujs submodule (master is at `e892c9f`, one
+    commit short) AND ors the flag in there; the -1 already becomes `fz_throw(FZ_ERROR_ARGUMENT)`,
+    which our worker reports as an invalid pattern. Both points were left on the two bugs.
+  - [bug 709617](https://bugs.ghostscript.com/show_bug.cgi?id=709617) (`fz_cookie` on the search
+    API) has a proposed patch by Robin Watts (branch `bug709617`, commit `0139fdd6`, not merged):
+    `fz_match_stext_page[_cb]_with_cookie`, `fz_search_forwards/backwards_with_cookie`,
+    `FZ_SEARCH_ABORT`. Tested here on the vendored 1.28.0 with a standalone harness: as posted the
+    `do/while` in `fz_match_stext_page_cb_with_cookie` spins forever on abort (it only ends on
+    `FZ_SEARCH_COMPLETE` and `fz_search_imp` returns ABORT without advancing), a one-line
+    `&& res.reason != FZ_SEARCH_ABORT` fixes it and every configuration then returns; also
+    `fz_search_stext_page_with_cookie` is used before its definition with no prototype (an error
+    on GCC 14 / Clang 16). Reported back on the bug.
+  - What to do here once both land in a MuPDF release: bump `get-mupdf.ps1`, pass a per-search
+    `fz_cookie` from `Document.cpp` to `fz_match_stext_page_with_cookie` and raise `abort` from
+    `Shutdown` and from a superseding search (today a search is cancelled only between pages),
+    and map the runaway error to a "pattern too expensive" message instead of "invalid pattern".
+    Until then any local fix means patching `vendor\mupdf`, which is not tracked in git and would
+    have to be re-applied at every MuPDF bump.
 
 ## Improvements
 

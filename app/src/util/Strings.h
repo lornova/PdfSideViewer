@@ -1298,34 +1298,34 @@
       L"O aplikaci PDF Side Viewer", L"Om PDF Side Viewer")                                        \
     X(AboutBody,                                                                                   \
       L"Two or three PDFs side by side with synchronised scrolling.\n\n"                           \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nPDF rendering: MuPDF (AGPLv3) by Artifex Software",       \
+      L"© 2026 Lorenzo Novara - GPLv3\nPDF rendering: MuPDF (AGPLv3) by Artifex Software",         \
       L"Due o tre PDF affiancati con scorrimento sincronizzato.\n\n"                               \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nRendering PDF: MuPDF (AGPLv3) di Artifex Software",       \
+      L"© 2026 Lorenzo Novara - GPLv3\nRendering PDF: MuPDF (AGPLv3) di Artifex Software",         \
       L"Zwei oder drei PDFs nebeneinander mit synchronisiertem Bildlauf.\n\n"                      \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nPDF-Rendering: MuPDF (AGPLv3) von Artifex Software",      \
+      L"© 2026 Lorenzo Novara - GPLv3\nPDF-Rendering: MuPDF (AGPLv3) von Artifex Software",        \
       L"Deux ou trois PDF côte à côte avec défilement synchronisé.\n\n"                            \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nRendu PDF : MuPDF (AGPLv3) par Artifex Software",         \
+      L"© 2026 Lorenzo Novara - GPLv3\nRendu PDF : MuPDF (AGPLv3) par Artifex Software",           \
       L"Két vagy három PDF egymás mellett, szinkronizált görgetéssel.\n\n"                         \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nPDF-megjelenítés: MuPDF (AGPLv3), Artifex Software",      \
+      L"© 2026 Lorenzo Novara - GPLv3\nPDF-megjelenítés: MuPDF (AGPLv3), Artifex Software",        \
       L"Два або три PDF поруч із синхронізованим прокручуванням.\n\n"                              \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nВідтворення PDF: MuPDF (AGPLv3) від Artifex Software",    \
+      L"© 2026 Lorenzo Novara - GPLv3\nВідтворення PDF: MuPDF (AGPLv3) від Artifex Software",      \
       L"Două sau trei PDF-uri alăturate cu derulare sincronizată.\n\n"                             \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nRedare PDF: MuPDF (AGPLv3) de Artifex Software",          \
+      L"© 2026 Lorenzo Novara - GPLv3\nRedare PDF: MuPDF (AGPLv3) de Artifex Software",            \
       L"Dois ou três PDFs lado a lado com deslocamento sincronizado.\n\n"                          \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nRenderização de PDF: MuPDF (AGPLv3) da Artifex Software", \
+      L"© 2026 Lorenzo Novara - GPLv3\nRenderização de PDF: MuPDF (AGPLv3) da Artifex Software",   \
       L"Δύο ή τρία PDF δίπλα-δίπλα με συγχρονισμένη κύλιση.\n\n"                                   \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nΑπόδοση PDF: MuPDF (AGPLv3) από την Artifex Software",    \
+      L"© 2026 Lorenzo Novara - GPLv3\nΑπόδοση PDF: MuPDF (AGPLv3) από την Artifex Software",      \
       L"Dos o tres PDF lado a lado con desplazamiento sincronizado.\n\n"                           \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nRepresentación de PDF: MuPDF (AGPLv3) de "                \
+      L"© 2026 Lorenzo Novara - GPLv3\nRepresentación de PDF: MuPDF (AGPLv3) de "                  \
       L"Artifex Software",                                                                         \
       L"Dwa lub trzy PDF-y obok siebie z synchronizowanym przewijaniem.\n\n"                       \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nRenderowanie PDF: MuPDF (AGPLv3) od Artifex Software",    \
+      L"© 2026 Lorenzo Novara - GPLv3\nRenderowanie PDF: MuPDF (AGPLv3) od Artifex Software",      \
       L"Twee of drie PDF's naast elkaar met gesynchroniseerd scrollen.\n\n"                        \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nPDF-weergave: MuPDF (AGPLv3) van Artifex Software",       \
+      L"© 2026 Lorenzo Novara - GPLv3\nPDF-weergave: MuPDF (AGPLv3) van Artifex Software",         \
       L"Dva nebo tři dokumenty PDF vedle sebe se synchronizovaným posouváním.\n\n"                 \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nVykreslování PDF: MuPDF (AGPLv3) od Artifex Software",    \
+      L"© 2026 Lorenzo Novara - GPLv3\nVykreslování PDF: MuPDF (AGPLv3) od Artifex Software",      \
       L"Två eller tre PDF-filer sida vid sida med synkroniserad rullning.\n\n"                     \
-      L"(c) 2026 Lorenzo Novara - GPLv3\nPDF-rendering: MuPDF (AGPLv3) av Artifex Software")
+      L"© 2026 Lorenzo Novara - GPLv3\nPDF-rendering: MuPDF (AGPLv3) av Artifex Software")
 
 // Order = the per-language table order in Strings.cpp = the persisted-code
 // order ("en","it","de","fr","hu","uk","ro","pt","el","es","pl","nl","cs",

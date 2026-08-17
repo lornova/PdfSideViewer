@@ -1,6 +1,9 @@
-// ASCII only: rc.exe does not honor the /utf-8 flag the C++ sources build with.
+// UTF-8 via the code_page pragma below: rc.exe does not honor the /utf-8 flag the C++
+// sources build with, and the strings carry a copyright sign and an en dash.
 // No RT_MANIFEST here: the manifest is embedded via the vcxproj <Manifest> item,
 // and a second copy is a CVT1100 duplicate-resource link error.
+
+#pragma code_page(65001)
 
 #include <winresrc.h>
 
@@ -31,11 +34,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "Lorenzo Novara"
-            VALUE "FileDescription", "PDF Side Viewer - two PDFs side by side with synchronized scrolling"
+            VALUE "CompanyName", "lornova.it"
+            VALUE "FileDescription", "PDF Side Viewer – PDFs side by side with synchronized scrolling"
             VALUE "FileVersion", PSV_VERSION_STR
             VALUE "InternalName", "PdfSideViewer"
-            VALUE "LegalCopyright", "(c) 2026 Lorenzo Novara. GPLv3. Uses MuPDF (AGPLv3, Artifex Software)."
+            VALUE "LegalCopyright", "© 2026 Lorenzo Novara. GPLv3. Uses MuPDF (AGPLv3, Artifex Software)."
             VALUE "OriginalFilename", "PdfSideViewer.exe"
             VALUE "ProductName", "PDF Side Viewer"
             VALUE "ProductVersion", PSV_VERSION_STR

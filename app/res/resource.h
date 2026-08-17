@@ -16,7 +16,7 @@
 // manifest silently drifts, as it did between 0.9.2 and 0.9.3.
 #define PSV_VERSION_MAJOR 0
 #define PSV_VERSION_MINOR 9
-#define PSV_VERSION_PATCH 4
+#define PSV_VERSION_PATCH 5
 #define PSV_VERSION_BUILD 0
-#define PSV_VERSION_STR "0.9.4.0"
-#define PSV_VERSION_WSTR L"0.9.4.0"
+#define PSV_VERSION_STR "0.9.5.0"
+#define PSV_VERSION_WSTR L"0.9.5.0"

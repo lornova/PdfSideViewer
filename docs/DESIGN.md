@@ -896,6 +896,11 @@ Design:
       doubles per character, 0.050 s at N=20 and 25.3 s at N=29, with `js_regexec` returning "no
       match" rather than the depth error), and [709617](https://bugs.ghostscript.com/show_bug.cgi?id=709617)
       asks MuPDF for an `fz_cookie` on the search API, which no entry point currently takes.
+      Status as of 2026-08-17: 709616 is RESOLVED FIXED in mujs (`REG_RUNAWAY`, a per-call
+      instruction budget, opt-in per `regexec` call and not yet passed by MuPDF's `find_regexp`),
+      709617 has an unmerged `_with_cookie` patch from Artifex that we tested and reviewed;
+      the adoption plan (cookie from `Document.cpp`, distinct "too expensive" message) is in
+      `TODO.md`.
 
 **Selection & links**: mouse selection via `fz_snap_selection` (char/word/line on click count) +
 `fz_highlight_selection` for quads; Ctrl+C via `fz_copy_selection(ctx, stext, a, b, crlf=1)` →
