@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Forces the STATIC C runtime on the vendored MuPDF projects, which ship set to
+  /MD (MultiThreadedDLL) in 115 of their configurations. The app links them
+  statically and itself uses /MT, and the two flavours cannot be mixed: the link
+  ends in LNK4098 plus two CRTs worth of duplicate state.
+
+  Passed to mupdf.sln by scripts\get-mupdf.ps1 as
+      /p:ForceImportBeforeCppTargets=<this file>
+  which MSBuild imports after the project's own ItemDefinitionGroups, so this
+  one wins without editing anything under vendor\ (not tracked in git, and
+  overwritten by every version bump).
+
+  The app project sets its own RuntimeLibrary directly; keep the two in step.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <RuntimeLibrary Condition="'$(Configuration)' == 'Debug'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)' != 'Debug'">MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+</Project>

@@ -17,6 +17,23 @@
 #ifndef RepoRoot
   #error Use scripts\make-installer.ps1 (missing /DRepoRoot)
 #endif
+; One setup per architecture, same AppId: an ARM64 machine that installed the
+; x64 build (which runs there under emulation) is UPGRADED in place by the
+; native one, it does not end up with two entries. The x64 setup asks for
+; "x64os" rather than "x64compatible" so that the upgrade only works in that
+; direction: "x64compatible" is true on ARM64, and with one AppId and
+; ignoreversion it would let a re-run of the x64 setup put the emulated build
+; back over the native one. Both the identifier and the lowercase file suffix
+; are computed by make-installer.ps1 and passed in: no preprocessor logic here.
+#ifndef Platform
+  #error Use scripts\make-installer.ps1 (missing /DPlatform)
+#endif
+#ifndef ArchAllowed
+  #error Use scripts\make-installer.ps1 (missing /DArchAllowed)
+#endif
+#ifndef SetupSuffix
+  #error Use scripts\make-installer.ps1 (missing /DSetupSuffix)
+#endif
 
 [Setup]
 AppId={{9D3C1A5E-4B7F-4E2A-9C61-0E8F2B7D4A31}
@@ -30,12 +47,12 @@ AppUpdatesURL=https://github.com/lornova/PdfSideViewer/releases
 DefaultDirName={autopf}\PDF Side Viewer
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#ArchAllowed}
+ArchitecturesInstallIn64BitMode={#ArchAllowed}
 MinVersion=10.0
 LicenseFile={#RepoRoot}\LICENSE
 OutputDir={#RepoRoot}\build
-OutputBaseFilename=PdfSideViewer-Setup-x64
+OutputBaseFilename=PdfSideViewer-Setup-{#SetupSuffix}
 SetupIconFile={#RepoRoot}\app\res\app.ico
 UninstallDisplayIcon={app}\PdfSideViewer.exe
 UninstallDisplayName=PDF Side Viewer
@@ -81,7 +98,7 @@ Name: "shellintegration"; Description: "{cm:ShellTask}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
-Source: "{#RepoRoot}\build\x64\Release\PdfSideViewer.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\build\{#Platform}\Release\PdfSideViewer.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"
 Source: "{#RepoRoot}\README.md"; DestDir: "{app}"
 

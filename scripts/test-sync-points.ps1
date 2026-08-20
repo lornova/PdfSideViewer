@@ -45,7 +45,8 @@
 # change. Everything else here only ever touches this app. The strip assertion
 # FLIPS with high contrast, which is the only mode in which the panes read the
 # system palette at all.
-param([string]$Config = 'Debug', [switch]$SysColorCheck)
+param([string]$Config = 'Debug', [ValidateSet('x64', 'ARM64')][string]$Platform,
+      [switch]$SysColorCheck)
 
 $ErrorActionPreference = 'Stop'
 # A command id that is not in the constants block below reads as $null, PowerShell
@@ -173,8 +174,13 @@ $lenGenerated3 = 'Sync points from bookmarks: 3'.Length       # 29
 $lenNoMatch = 'Sync points: no matching numbered bookmarks'.Length # 43
 
 $root = Split-Path $PSScriptRoot -Parent
-$exe = Join-Path $root "build\x64\$Config\PdfSideViewer.exe"
-if (-not (Test-Path $exe)) { throw "missing $exe (build $Config x64 first)" }
+# The machine's own architecture unless told otherwise: on Windows on ARM a
+# hardcoded x64 would drive the emulated build while the native one is what
+# just got compiled.
+. (Join-Path $PSScriptRoot 'vs-tools.ps1')
+if (-not $Platform) { $Platform = Get-HostArchitecture }
+$exe = Join-Path $root "build\$Platform\$Config\PdfSideViewer.exe"
+if (-not (Test-Path $exe)) { throw "missing $exe (build $Config $Platform first)" }
 $pdfA = Join-Path $root 'testdata\sync-a.pdf'
 $pdfA2 = Join-Path $root 'testdata\sync-a2.pdf'
 $pdfB = Join-Path $root 'testdata\sync-b.pdf'

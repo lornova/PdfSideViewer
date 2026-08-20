@@ -3,33 +3,63 @@
 ## Project
 
 PdfSideViewer: native Win32 + Direct2D app (Windows 10/11) showing two PDFs side by side with
-synchronized scrolling. MuPDF 1.28.x statically linked, C++20, MSVC v143, no .NET/WPF/Qt. GPLv3
+synchronized scrolling. MuPDF 1.28.x statically linked, C++20, MSVC (toolset NOT pinned), x64 and
+ARM64, no .NET/WPF/Qt. GPLv3
 (MuPDF is AGPLv3: never suggest relicensing to MIT/BSD). `docs/DESIGN.md` is the authoritative
 architecture document, incl. a "hard-won Win32 details" section of constraints that must not
-regress.
+regress. `AGENTS.md` (repo root, the agents.md convention) is the same material condensed for a
+REVIEWING agent, Codex included: when an invariant here changes, that file changes with it.
 
 ## Build
+
+**Nothing in the build names a Visual Studio version or an install path**, because what is
+installed differs per machine and over time: a workstation with the VS 2022 IDE (and now the 2026
+Build Tools beside it) and a Windows-on-ARM box with the Build Tools ALONE, where the old
+hardcoded `C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\...` does not exist at
+all. Two halves make that work and neither may be "tidied up" back into a constant:
+
+- `scripts\vs-tools.ps1`, dot-sourced by every other script, asks **vswhere** (fixed path,
+  shipped by every edition) for the newest install carrying the C++ toolchain, for its MSBuild and
+  for the newest `v###` toolset it has. The workload id must be asked for as
+  `-requires ...Workload.NativeDesktop ...Workload.VCTools -requiresAny`: NativeDesktop is the
+  IDE's "Desktop development with C++", VCTools its Build Tools counterpart, a Build Tools box has
+  NO NativeDesktop, and vswhere ANDs multiple `-requires` values without `-requiresAny`.
+- The app vcxproj asks for `<PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>`, the
+  newest toolset of the MSBuild being run (v143 under VS 2022, v145 under the 2026 Build Tools),
+  never a version pin, which is an `MSB8020` on every machine lacking that exact toolset. It must
+  be written OUT and not left empty, which is the counter-intuitive half: for x64,
+  `Platforms\x64\Platform.Default.props` defines `LegacyPlatformToolset = v100` (VS2010-era
+  projects carried no toolset element) and `Microsoft.Cpp.props` prefers THAT over
+  `$(DefaultPlatformToolset)` when the project says nothing. An empty value therefore builds ARM64
+  with the newest toolset and asks x64 for the **Visual Studio 2010** build tools. The vendored
+  MuPDF projects need an override too (they declare v142, which nobody ships): `get-mupdf.ps1`
+  passes the same newest toolset, so libs and exe never disagree on compiler or CRT.
 
 MuPDF is NOT tracked in git. First time, and per platform:
 
 ```powershell
-powershell scripts\get-mupdf.ps1 -Build                      # fetch + build x64
-powershell scripts\get-mupdf.ps1 -Build -Platforms x64,ARM64
+powershell scripts\get-mupdf.ps1 -Build                      # fetch + build for THIS machine's arch
+powershell scripts\get-mupdf.ps1 -Build -Platforms x64,ARM64 # both
 ```
 
 App (both configs must stay warning-clean at /W4):
 
 ```powershell
-msbuild PdfSideViewer.sln -p:Configuration=Debug   -p:Platform=x64 -m
-msbuild PdfSideViewer.sln -p:Configuration=Release -p:Platform=x64 -m
+powershell scripts\build.ps1 -Configuration Debug                     # host arch
+powershell scripts\build.ps1 -Configuration Release -Platform ARM64
 ```
 
-MSBuild is at `C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe`
-(not on PATH). Output: `build\<platform>\<config>\PdfSideViewer.exe`, a single static exe.
+`build.ps1` is what `.vscode\tasks.json` runs (so Ctrl+Shift+B works on both machines) and is
+equivalent to `msbuild PdfSideViewer.sln -p:Configuration=Release -p:Platform=ARM64 -m` with an
+MSBuild resolved as above. Output: `build\<platform>\<config>\PdfSideViewer.exe`, statically
+linked against MuPDF and against the CRT (see below). Every script defaults to the HOST
+architecture, never to x64: on Windows on ARM an x64 default silently produces, packages or tests
+the emulated build.
 
-Scripts: `make-release.ps1 -Platform x64` (portable zip); `make-installer.ps1` compiles
-`scripts\PdfSideViewer.iss` (Inno Setup 6, UTF-8 BOM required by the accented `[CustomMessages]`)
-into a per-user winget-ready installer, version read from resource.h; `make-test-pdfs.ps1`
+Scripts: `make-release.ps1 [-Platform ARM64]` (portable zip); `make-installer.ps1 [-Platforms
+x64,ARM64]` compiles `scripts\PdfSideViewer.iss` (Inno Setup **6.3+**, UTF-8 BOM required by the
+accented `[CustomMessages]`) into one per-user winget-ready installer per architecture, version
+read from resource.h; `make-test-pdfs.ps1`
 regenerates `testdata\*.pdf` (hand-built PDFs with links/outline); `make-icon.ps1` regenerates
 the icons in `app\res` (app.ico plus the three Explorer verb icons; deterministic
 System.Drawing artwork).
@@ -41,8 +71,46 @@ System.Drawing artwork).
   manifest is embedded via the vcxproj `<Manifest>` item, a second copy fails the link).
 - MuPDF link: only `libmupdf.lib + libthirdparty.lib + libresources.lib` (the other libs the mupdf
   solution produces are unreferenced); `libresources` exists only in Release and is shared by Debug
-  via a fallback library path; the mupdf projects declare v142 and are built with
-  `/p:PlatformToolset=v143`.
+  via a fallback library path; the mupdf projects declare v142 and are rebuilt with the newest
+  toolset installed (see above). `mupdf.sln` carries real `Debug|ARM64` / `Release|ARM64`
+  configurations for all three, with `libresources`' Debug mapped onto its Release, exactly the
+  fallback the app project already had.
+- Unpacking the MuPDF tarball: it holds four SYMLINKS (freeglut demos, the zxing-cpp python and
+  rust wrappers), none of them part of the Windows static libs, and `tar` cannot create a symlink
+  without `SeCreateSymbolicLinkPrivilege`. With Developer Mode off that is
+  `Can't create ... Invalid argument` plus a non-zero exit, while everything else extracts fine, so
+  `get-mupdf.ps1` excludes those two subtrees by name and then VALIDATES the tree (sln, fitz.h,
+  draw-device.c, mujs.h) instead of trusting the exit code. Do not "fix" this by demanding
+  Developer Mode.
+- `get-mupdf.ps1` skips the download when `vendor\mupdf` is already there, so it also compares
+  `FZ_VERSION` from `include\mupdf\fitz\version.h` with `-Version` and refuses a stale tree: after
+  a version bump, DELETE `vendor\mupdf` and re-run. The pin is 1.28.2 (1.29 does not exist; the
+  2.x/3.x tags in the mupdf repo belong to subprojects, not to MuPDF releases).
+- The CRT is STATIC (`/MT`, `/MTd` in Debug) and must stay that way: the product is one exe with
+  no redistributable, which is what the home page promises. With the MSVC default (`/MD`) the exe
+  imported `MSVCP140.dll` + `VCRUNTIME140.dll`, a dependency whose REQUIRED VERSION moves with the
+  toolset that built the release, and since the toolset is now "the newest installed", a build
+  machine upgrade would silently raise the bar on every user. Both halves are load-bearing: the
+  app sets `<RuntimeLibrary>` itself, and the vendored MuPDF projects (set to `/MD` in 115 of
+  their configurations) are rebuilt with `scripts\static-crt.props`, injected by `get-mupdf.ps1`
+  as `/p:ForceImportBeforeCppTargets` so nothing under `vendor\` is edited. That import is
+  conditioned on `Exists()` by `Microsoft.Cpp.Current.targets`, so a missing props file would be
+  skipped in SILENCE: `get-mupdf.ps1` refuses to start without it and, after building, asks
+  `dumpbin /directives` what the Debug `libthirdparty.lib` actually declares (`LIBCMTD`, never
+  `MSVCRTD`; Release is LTCG and carries no directives at all, and a non-zero `dumpbin` exit is
+  itself a refusal). The marker is DELETED before the first MSBuild of that platform and rewritten
+  only after the probe passes: written-after-only, it would survive a failed build or a caught
+  regression and keep vouching for the libraries that run just overwrote. It names the MuPDF
+  version it covers. Mixing the two CRTs is `LNK4098` plus two heaps, and pre-switch libs are
+  indistinguishable by name, so the marker is checked BOTH by `build.ps1` (contents and version
+  against `FZ_VERSION`, refusing anything unreadable rather than waving it through) and by a
+  `BeforeTargets="ClCompile"` target in the vcxproj that reads it too, because the IDE and a plain
+  `msbuild PdfSideViewer.sln` never go through the script.
+- Multi-value script parameters (`-Platforms x64,ARM64`) are plain `[string[]]` normalized by
+  `Expand-PlatformList`, never `[ValidateSet]`: `pwsh scripts\foo.ps1 -Platforms x64,ARM64` runs
+  through `-File`, which cannot pass an array, so the whole thing arrives as ONE literal and the
+  validation fails with the absurd complaint that `"x64,ARM64"` is not in the set `"x64,ARM64"`.
+  It works under `powershell` (5.1) only because that host parses the line as code.
 - `thirdparty\synctex\` (SyncTeX reference parser) IS tracked in git, unlike `vendor\`. The app
   compiles it plus the four zlib `gz*.c` from `vendor\mupdf\thirdparty\zlib` (libthirdparty builds
   zlib WITHOUT the gzFile API: if a future MuPDF adds it, drop the app copies or face LNK2005).
@@ -61,6 +129,9 @@ clipboard and PrintWindow captures. Rules for test scripts:
 - Call `SetThreadDpiAwarenessContext(-4)` FIRST: this dev machine's monitor is 175% (168 DPI) and
   PowerShell is DPI-unaware, so un-aware coordinates/captures are virtualized at 96 DPI (a past
   source of phantom "bugs").
+- The exe under test is `build\<platform>\<config>\`, with `<platform>` the HOST architecture
+  unless the suite is given `-Platform`: on Windows on ARM a hardcoded `x64` drives an emulated
+  build (or, more often, one that was never compiled) while the native one sits next to it.
 - Set `PSV_SETTINGS_DIR` to a scratch dir before launching: it overrides where settings.ini lives,
   so the real `%APPDATA%\PdfSideViewer\settings.ini` is never touched (suites that hit the real file
   wiped the user's MRU lists whenever a user launch overlapped a test window). Deleting the TEST
@@ -379,7 +450,11 @@ menu/toolbar checked state (`UpdateCommandUi`).
   in Lang-enum = language-id = code order: en (en-GB), it, de, fr, hu, uk, ro, pt (pt-PT), el,
   es (es-ES), pl, nl, cs, sv. The menu displays them alphabetically by native name. English is the
   default and what E2E tests assert against. Engine-level error strings (engine/Document.cpp) stay
-  English: workers cache them in result structs.
+  English: workers cache them in result structs. The About box's first line is the one deliberate
+  exception in the UI: product name, version and build architecture (`PSV_ARCH_WSTR` in
+  MainWindow.cpp, 7-Zip style `PDF Side Viewer 0.9.6.0 (arm64)`) are proper names, and the
+  architecture names are the ones Microsoft, winget and the release assets use. Any target other
+  than x64/ARM64 is an `#error` there, not a new label.
 - `enum CommandId` in MainWindow.h is the single registry of WM_COMMAND/accelerator ids (menu,
   toolbar and accelerators reuse the same ids; 1017..1019, 1025..1026, 1056..1058 and 1059..1072
   (the language group, in Lang-enum order; 1023..1024 retired) must stay contiguous for

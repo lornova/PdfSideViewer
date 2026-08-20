@@ -86,6 +86,63 @@
   in icon-only mode.
 - Clean up the status bar.
 
+## Toolchain and ARM64 (opened 2026-08-19)
+
+ARM64 stopped being a paper target: MuPDF 1.28.2 and the app build for it, and both E2E suites
+pass on the native binary (details and the toolchain rules in `docs/DESIGN.md` §8). What that day
+changed, and what is left:
+
+- **Done.** No hardcoded MSBuild path and no pinned toolset VERSION anywhere
+  (`scripts\vs-tools.ps1` and `scripts\build.ps1`, which `.vscode\tasks.json` now calls); MuPDF
+  pin bumped 1.28.0 → 1.28.2
+  with a stale-tree guard; tarball symlinks handled; every script defaults to the host
+  architecture; per-architecture installer (`make-installer.ps1 -Platforms x64,ARM64`, sharing one
+  AppId so the native setup upgrades an emulated x64 install).
+  The toolset is `$(DefaultPlatformToolset)`, WRITTEN OUT: omitting the element builds ARM64 with
+  the newest toolset but sends x64 to `LegacyPlatformToolset = v100` and fails asking for the
+  Visual Studio 2010 tools, which is how the first local x64 build introduced itself.
+- **On the main workstation** (VS 2022 IDE, and since 2026-08-19 the 2026 Build Tools beside it):
+  after pulling, `git clean` is not needed but `vendor\mupdf` is. It still holds 1.28.0 and was
+  built against the DLL CRT, and both are now refused: `get-mupdf.ps1` rejects a tree whose
+  `FZ_VERSION` does not match the pin, and `build.ps1` stops on the missing `.psv-static-crt`
+  marker. Delete the directory and re-run `powershell scripts\get-mupdf.ps1 -Build`. With the two
+  installs side by side, `vswhere -latest` returns the 2026 Build Tools, so the scripts build
+  **v145** there as well and the two architectures ship from the same toolset; building from
+  inside the 2022 IDE gives v143 instead, which is fine but is not what a release should come
+  from. `/W4` needs nothing from that machine: a full x64 rebuild here under v145 is warning-clean
+  in Debug and carries exactly one `C4723` in Release, from vendored tesseract during LTCG (ARM64
+  adds a second, leptonica). The x64 setup built here was installed and run natively on that
+  workstation on 2026-08-20 and behaved, which closes the last thing emulation could not answer.
+  All that is left is optional: if anyone builds through the 2022 IDE, see whether v143 reports
+  anything v145 does not.
+- **Done, same day: static CRT (`/MT`).** The exe used to import `MSVCP140.dll` and
+  `VCRUNTIME140.dll` while no channel shipped a redistributable, and with the toolset now being
+  "the newest installed" a build-machine upgrade would have raised that requirement on every user.
+  No redistributables and no dependencies is what the home page promises, so the app sets
+  `<RuntimeLibrary>` and the MuPDF libs are rebuilt to match through
+  `scripts\static-crt.props` (see `docs/DESIGN.md` §8). On the workstation this is another reason
+  `vendor\mupdf` has to be rebuilt, not just refetched: `build.ps1` stops on the missing
+  `.psv-static-crt` marker rather than dumping LNK4098s.
+- **ARM64 installer: built and exercised** (Inno Setup 6.7.3, 2026-08-19). Silent install on the
+  ARM64 machine, so `ArchitecturesAllowed=arm64` lets it through; the installed exe is a native
+  `AA64` PE; the three Explorer verbs were written by the installed exe's own `-register-shell`
+  and point into `{app}`; Start-menu entry created, desktop icon correctly not; the silent
+  uninstall removed files, verbs, shortcut and uninstall entry, leaving only `%APPDATA%`
+  settings, which is by design.
+- **x64 built and tested on the ARM64 machine too** (2026-08-20). MuPDF x64 cross-compiled by the
+  ARM64 compilers, app Debug and Release, and both E2E suites green under Prism emulation (the two
+  hover-tooltip assertions skip themselves there exactly as they do natively when the pointer
+  moves). The exe reports machine x64, linker 14.51, the 8 MB stack and no dynamic CRT import, and
+  the About box reads `(x64)`. Both installers were then exercised against each other: with
+  `x64compatible` the x64 setup installed on ARM64, and running the ARM64 setup over it REPLACED
+  it in place, one uninstall entry and one directory, with the installed exe becoming `AA64`. A
+  Codex review then pointed out that the same identifier stays true afterwards, so re-running the
+  x64 setup would reinstate the emulated build over the native one; the x64 installer now asks for
+  `x64os`. So this machine can validate both release artifacts, which the x64 workstation cannot.
+- Two `C4723` warnings show up during LTCG from vendored tesseract/leptonica sources. Not ours, but
+  they do break the "warning-clean" claim if it is ever read as covering the whole link.
+- The winget manifest will need a second installer entry (`arm64`) once the setup is built.
+
 ## Release tasks (1.0)
 
 - Submit the manifest to winget-pkgs.

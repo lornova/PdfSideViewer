@@ -1,4 +1,4 @@
-# PdfSideViewer — Design Document
+# PdfSideViewer Design Document
 
 *Status: approved design, pre-implementation. Last updated: 2026-07-26.*
 
@@ -60,7 +60,7 @@ current state of the art, not just matches it.
 | --- | --- | --- |
 | PDF engine | **MuPDF 1.28.x**, statically linked | PDFium (equal speed, slightly lower fidelity; permissive license not needed here); Windows.Data.Pdf (raster-only: no text layer, search, selection, links, outline) |
 | UI / rendering | **Pure Win32 + Direct2D** on a DXGI flip-model swapchain | WinUI 3 (no PDF control, heavy runtime, startup/memory penalties Microsoft is still remediating; buys nothing for an app that is essentially two custom canvases) |
-| Language / toolchain | C++20, MSVC v143, Visual Studio 2022, x64 (ARM64 later) | — |
+| Language / toolchain | C++20, MSVC with **no pinned toolset** (newest installed: v143 under VS 2022, v145 under the 2026 Build Tools), x64 **and ARM64** | pinning a toolset (MSB8020 on any machine that lacks that exact one) |
 | App license | GPLv3 | MIT/BSD impossible while linking AGPL MuPDF |
 
 ### Why MuPDF
@@ -169,15 +169,15 @@ indices never move when the count changes, which is what keeps everything keyed 
 meaningful across a mode switch with no remapping or migration: the settings sections
 (`[left]`/`[center]`/`[right]`, `kSlotKeys`), the sync-point tuples, the per-slot
 session/fallback state, the pane child ids (`kPaneChildIdBase + slot`, so left 100, centre 101,
-right 102 — the E2E scripts address panes via `GetDlgItem`) and the `-open-*` verb payloads (the
+right 102; the E2E scripts address panes via `GetDlgItem`) and the `-open-*` verb payloads (the
 slot travels as the word `left`/`center`/`right` in the XML IPC payload, see 4.4). The ONE
 exception is the command line's POSITIONAL order, which is Beyond Compare's `left right
 [center]` and therefore needs `kCliSlotOrder` in main.cpp; nothing else may reuse that order.
 Code walks the panes with "for each slot, if active" (visual order) and never assumes two.
 `SetPaneCount` creates/destroys the centre pane, wiring it through the same `ConfigurePane` used
 at startup, and its ORDER is load-bearing (a use-after-free was caught in review): clear the
-sync map FIRST — emptying a non-empty map recaptures the plain anchors by walking the
-controller's CURRENT pane set, so every pane in it must still be alive — then install the new
+sync map FIRST (emptying a non-empty map recaptures the plain anchors by walking the
+controller's CURRENT pane set, so every pane in it must still be alive), then install the new
 set in `SyncController`, and only THEN destroy the centre pane (`PaneWindow` tears its own HWND
 down in its destructor and clears the handle on `WM_NCDESTROY`: a pane can die while the frame
 lives on). Shrinking parks the centre session in its per-slot fallback and clears the centre's
@@ -186,22 +186,22 @@ the trio's remembered sync points through the path-changed flow. The park surviv
 because the `[center]` section is always read, written while it holds a path, and deleted as a
 section otherwise; File ▸ Close Session wipes the session fallbacks of ALL three slots
 unconditionally (a parked or never-opened document must not resurrect) and returns the
-arrangement to the configured default (`[defaults] paneCount` — deliberately distinct from
+arrangement to the configured default (`[defaults] paneCount`, deliberately distinct from
 `[window] paneCount`, which is the arrangement the last session happened to have).
 
 A PARK is not the same thing as the launch SEED, and `m_fallback` cannot tell them apart on its
 own: every launch fills all three slots from the saved sections whatever `restore` says, so that
 a restore-less window does not blank the stored panes at its own `SaveSession`. Only a park may
-be reopened by the grow, so `m_centerParked` carries the distinction — launch-scoped, never
-persisted, initialized to "this launch ADOPTED the saved session" — the effective restore AND no
+be reopened by the grow, so `m_centerParked` carries the distinction: launch-scoped, never
+persisted, initialized to "this launch ADOPTED the saved session" (the effective restore AND no
 command-line documents, since with those the CLI wins and `ApplySession`'s restore branch never
 runs (a launch that adopts the session owns its `[center]`, which really is the park a previous
-run left) — and set by the shrink path when it actually parks something. Without it, ticking
+run left)), and set by the shrink path when it actually parks something. Without it, ticking
 View ▸ Three Panes in a window that started empty (File ▸ New Window, a second instance, session
 restore off) brought the last session's centre document up beside two empty panes. The same reopen
 is merely INVISIBLE when the caller fills the centre itself (File ▸ Open Centre, the
-`-open-center` handoff, a three-file drop, a three-document recent session): the park opened —
-worker thread and file watcher included, and it recorded itself in the MRU — just to be replaced a
+`-open-center` handoff, a three-file drop, a three-document recent session): the park opened,
+worker thread and file watcher included, and it recorded itself in the MRU, just to be replaced a
 moment later, which is what `SetPaneCount`'s `reopenCenter` parameter exists to prevent. The
 same predicate gates the Open dialog's initial folder for a slot with no pane: a park is a
 folder worth offering, a seed is a session this window deliberately did not restore.
@@ -213,7 +213,7 @@ three-pane layout as 50/33/17 on the first switch.
 **UI chrome** (all programmatic, no dialog/menu/rebar resources): everything above the panes
 lives in ONE `ReBarWindow32` row with three locked bands (no grippers, fixed order): band 0 is
 the MENU emulated as a text-only `TBSTYLE_FLAT|LIST|TRANSPARENT` toolbar (`view/MenuBand.*`,
-the documented "IE-style menu band" pattern — a native `HMENU` bar is non-client and cannot be
+the documented "IE-style menu band" pattern: a native `HMENU` bar is non-client and cannot be
 a band child), band 1 the command toolbar (Segoe MDL2 glyph imagelist via `util/GlyphIcons.*`,
 `RBBS_USECHEVRON` overflow popup reusing the tooltip strings), band 2 an editable page box
 (Enter jumps, label-first like Ctrl+G). Bands carry `RBBIM_ID` and every access resolves the
@@ -270,7 +270,7 @@ into its own chevron popup listing the hidden top-level menus. Ownership split: 
 `BuildMenuBar`, NEVER attached to the window) and every `WM_COMMAND`; MenuBand owns
 presentation and the modal tracking loop (`TrackPopupMenuEx` WITHOUT `TPM_RETURNCMD`, so the
 popups post ordinary `WM_COMMAND`s and the dispatch is untouched). The status bar mirrors the
-pane geometry: with two panes, SEVEN parts — left-pane page/zoom on the left half, right-pane
+pane geometry: with two panes, SEVEN parts, left-pane page/zoom on the left half, right-pane
 page/zoom anchored to the right half, the sync summary centered astride the midline, two
 borderless fillers absorbing the slack; with three panes, page/zoom cells under each pane,
 anchored at the splitter positions, and the sync summary after the right pane's cells (the
@@ -282,7 +282,7 @@ height (`RB_GETBARHEIGHT`) on top and the status band at the bottom, then partit
 remaining strip among the width-adjustable outline sidebar (persisted DIP width, own drag
 divider; double-click best-fits the width to the widest expanded item so the tree loses its
 horizontal scrollbar), panes and splitters. Modal dialogs (Go to Page, Options) are
-built as in-memory `DLGTEMPLATE`s (`util/DialogTemplate.*`) for `DialogBoxIndirectParamW` — no
+built as in-memory `DLGTEMPLATE`s (`util/DialogTemplate.*`) for `DialogBoxIndirectParamW`: no
 .rc resources, free modality/Tab/Esc. Every user-visible string goes through `util/Strings.*`
 (an X-list keyed by `StrId` with English (en-GB), Italian, German, French, Hungarian,
 Ukrainian, Romanian, Portuguese (pt-PT), Greek, Spanish (es-ES), Polish, Dutch, Czech and
@@ -295,10 +295,10 @@ only hides bands 1-2; outside full screen the menu band always stays, while full
 it even when `[window] fsToolbar` keeps the toolbar bands on screen). Explorer integration (optional, Options or
 `-register-shell`): three static verbs under `HKCU\...\SystemFileAssociations\.pdf\shell`
 (`MUIVerb`, `MultiSelectModel=Single`, per-verb `Icon` naming the exe's own resources by
-NEGATIVE resource id — the accent-filled page marks the pane the verb targets, three pages for
-the centre one) — a location that by documented design never participates in default-handler
+NEGATIVE resource id: the accent-filled page marks the pane the verb targets, three pages for
+the centre one), a location that by documented design never participates in default-handler
 resolution. Explorer lists static verbs ALPHABETICALLY by key name (creation order is not
-honoured), so the keys are numbered — `PsvOpen1Left`/`PsvOpen2Center`/`PsvOpen3Right` — to
+honoured), so the keys are numbered (`PsvOpen1Left`/`PsvOpen2Center`/`PsvOpen3Right`) to
 force the visual left/centre/right order; the un-numbered names older builds wrote are never
 written any more but still recognized (a rewrite drops this exe's, every removal path covers
 them). `-open-left/-open-right/-open-center` reuse a
@@ -307,7 +307,7 @@ protocol under SyncTeX below; the slot travels as the word `left`/`center`/`righ
 aimed at an inactive slot switches three-pane mode on, so it always lands).
 
 **MRU**: File carries two submenus, Recent Files (single documents, opened into the focused
-pane) and Recent Sessions (the documents that were open together — two or three, keyed by the
+pane) and Recent Sessions (the documents that were open together, two or three, keyed by the
 per-slot paths, order preserved; the centre key is optional, so an entry written before the
 three-pane mode still loads, and a three-document entry brings its layout with it: opening it
 switches three-pane mode on, because the pane count is part of what was open together). Both cap
@@ -321,11 +321,11 @@ reports the missing path.
 
 **SyncTeX**: `engine/SyncTex.*` wraps the reference parser vendored under `thirdparty/synctex`
 (TRACKED in git, unlike `vendor/`; MIT-style license, see its README for the pinned tag). The
-wrapper is plain C file parsing — no `fz_context`, no Direct2D — so it is deliberately
+wrapper is plain C file parsing (no `fz_context`, no Direct2D), so it is deliberately
 UI-thread-callable; queries are gesture-rare and the scanner is loaded lazily on the first
 query, cached, and reset in `OpenDocument`'s clear list (which auto-reload funnels through, so
 a rebuilt `.synctex.gz` re-parses on the next query). Every coordinate at the boundary is PDF
-points, top-left origin — SyncTeX's own convention, so boxes drop into `Document::RectPt`
+points, top-left origin, SyncTeX's own convention, so boxes drop into `Document::RectPt`
 directly (`visible_v` is the BASELINE: top = v−height, bottom = v+depth). Inverse search is
 Ctrl+click (`WM_LBUTTONUP` click branch, before link logic) → `PagePointAt` →
 `synctex_edit_query` → a configurable launch template (`[synctex] inverse`, default the
@@ -342,70 +342,70 @@ shares ONE
 document, `<psv v="1"><open slot="center" path="…"/></psv>` or
 `<psv v="1"><forward tex="…" line="123" pdf="…"/></psv>`, built and parsed with XmlLite (an OS
 component since Vista: native, no COM initialization, DTD processing prohibited, plus a depth
-cap — the payload arrives from arbitrary processes). The slot is a WORD from the closed
+cap: the payload arrives from arbitrary processes). The slot is a WORD from the closed
 `left`/`center`/`right` vocabulary (= `kSlotKeys`), never an integer that a renumbered enum
 could reinterpret; unknown versions, commands or malformed documents are simply UNHANDLED, so
-the sender's timeout check fails and it falls back to a cold start — a mixed-version handoff
+the sender's timeout check fails and it falls back to a cold start, so a mixed-version handoff
 degrades to a new window. `IpcXml::Parse` owns the structural checks (well-formedness, length
 caps, closed vocabulary, digits-only line numbers); the receiver
 (`MainWindow::HandleCopyData`) keeps the semantic ones (rooted absolute paths, line range,
 inactive-slot activation). Delivery is AT-LEAST-ONCE: a handoff that times out cold-starts a
-new window even though the hung receiver may still serve the original request later — the
+new window even though the hung receiver may still serve the original request later: the
 occasional duplicate is accepted over deduplication machinery. Default UIPI is the channel's
 authorization boundary (no `ChangeWindowMessageFilterEx` exception): an ELEVATED viewer simply
 never receives handoffs from medium-integrity senders, which then cold-start.
 
 **Single instance** (`[window] singleInstance`, off by default) is the fourth command,
 `<psv v="1"><session left="…" center="…" right="…"/></psv>`: what starting the executable again
-does. A plain relaunch — no switch, so nothing or up to three positional paths — offers itself
+does. A plain relaunch (no switch, so nothing or up to three positional paths) offers itself
 to the running window, which either serves it and lets the newcomer exit 0 or leaves it
 unhandled, in which case the sender cold-starts exactly as it does against a build that predates
 the element. The whole pane set travels as ONE command on purpose: three `<open/>` sends would
 be three independent retargets, three MRU recordings and three sync-map clears for one user
 action. Every slot is optional, and a `<session/>` with no attributes at all (the Start menu,
-the taskbar, the exe itself) asks for nothing but the window — no document is reopened. A named
+the taskbar, the exe itself) asks for nothing but the window: no document is reopened. A named
 CENTRE activates the three-pane layout like the `-open-center` verb; the slots the launch does
 not name keep what they are showing, the way a two-file drop leaves the third pane alone.
 The payload carries ABSOLUTE paths, which the sender guarantees on its way out: the receiver has
 its own working directory and resolves nothing. If a path cannot be resolved the handoff is
 skipped whole, since a partial pane set is not what was asked for. Positional arguments are
 absolutized where `wWinMain` reads them: a relative path only means something against the
-directory the launch started in, and every consumer wants the rooted form long before any save —
+directory the launch started in, and every consumer wants the rooted form long before any save:
 the forward-search claim (`PaneShowingDocument`), this payload, and the MRU and sync-point keys.
 `AppSettings::Normalize` additionally roots every path it loads or saves, which is the MIGRATION
 of a settings.ini older builds wrote with relative paths (those made the first cold forward
 search open the target alone, sibling silently dropped, and left the sync-point memory keyed by
 strings no rooted session would ever match again); at load the working directory is still the
 launch's, the same base a legacy entry's own `fs::exists` probe would have used. The Open dialog
-passes `OFN_NOCHANGEDIR` as hygiene, NOT as an invariant — the concept guide recommends it while
+passes `OFN_NOCHANGEDIR` as hygiene, NOT as an invariant: the concept guide recommends it while
 the `OPENFILENAMEW` reference declares it ineffective for `GetOpenFileName`, so nothing may rest
 on it, and nothing does: with every kept path rooted at entry, a moved working directory has
 nothing left to re-point.
 
 Whether a handoff is SERVED belongs to the receiver, never to the sender. The file can only ever
-be as current as the last write that LANDED — a save can fail, and with several windows up it
+be as current as the last write that LANDED (a save can fail, and with several windows up it
 holds whichever answer was written last rather than the one belonging to the window a request
-reaches — while `MainWindow::m_singleInstance` is current by construction and belongs to the
+reaches), while `MainWindow::m_singleInstance` is current by construction and belongs to the
 window that would be affected. The cost is one extra WM_COPYDATA
-round trip per plain relaunch while a viewer is up — the same one the Explorer verbs already pay,
+round trip per plain relaunch while a viewer is up, the same one the Explorer verbs already pay,
 and `SMTO_ABORTIFHUNG` makes a wedged receiver fail fast rather than spend the timeout.
 
 That live answer is only half of it, because the process a DECLINE cold-starts reads the file.
 Turning the option off would otherwise be undone by its own consequence: this window declines,
 the newcomer reads the stale `1`, takes over the role that was just given up, and writes it back
-when it closes — the user's choice reversed with nothing to show for it. So the Options dialog
+when it closes, the user's choice reversed with nothing to show for it. So the Options dialog
 runs a full `SaveSession` from its OK handler whenever THIS setting changed, in both directions
 (the same thing `SpawnNewWindow` does before starting a child that has to read current values).
-The write is the whole file — every other option applied by that same OK rides along early,
-harmlessly — and what is special about this setting is only the TRIGGER: nothing else in the
+The write is the whole file (every other option applied by that same OK rides along early,
+harmlessly), and what is special about this setting is only the TRIGGER: nothing else in the
 dialog has a reader before the next ordinary save.
 
 A cold start is not atomic either: the probe and the `CreateWindowExW` inside `Create` are a few
 hundred milliseconds apart (measured: ~200 ms to the first frame, against the ~40 ms it takes the
-shell to fire a second launch), so launches that overlap — three PDFs selected in Explorer and
-opened together — all see no window and all start one, producing exactly the duplicate the
+shell to fire a second launch), so launches that overlap (three PDFs selected in Explorer and
+opened together) all see no window and all start one, producing exactly the duplicate the
 setting exists to prevent. The losers WAIT on a `ScopedFileLock` in `UserLockDirectory()`
-(`launch.lock`, in the same per-user directory as the shell verbs' lock — the settings writer's
+(`launch.lock`, in the same per-user directory as the shell verbs' lock; the settings writer's
 own lock lives in the settings directory and follows `PSV_SETTINGS_DIR`) which the winner holds
 across `Create` and releases the moment its frame exists, and the re-probe under that lock then
 finds it and hands over as usual. A timeout degrades to the unserialized behaviour, which is what
@@ -420,8 +420,8 @@ mis-served handoff. Note the two scopes do not coincide: the window set is per d
 (`FindWindowExW`), the lock per user across logon sessions, so the same account on console and
 RDP at once can wait on each other's cold starts for the ~200 ms a `Create` takes. And the
 setting itself is a scalar like every other: two LIVE windows that disagree on it (toggled in one
-after the other was spawned) are last-writer-wins at close, so the file — and with it the
-sender's decision to offer — can end up saying what the surviving window does not; the same
+after the other was spawned) are last-writer-wins at close, so the file (and with it the
+sender's decision to offer) can end up saying what the surviving window does not; the same
 "documented, not synchronized" clause as the language applies, and the default configuration
 is not affected.
 
@@ -430,21 +430,21 @@ Every probe goes through `MainWindow::FindLiveFrame`, which skips frames carryin
 A closing frame stays enumerable for seconds (`Document::Shutdown` waits up to 2 s per pane, the
 save can wait on the writer lock), and to a launch probing right then it looked like a live viewer:
 a handoff would block on a thread that had stopped pumping, and "another window is up" would
-suppress the session restore for a window that was about to be gone — closing the viewer and
+suppress the session restore for a window that was about to be gone: closing the viewer and
 reopening it at once came up EMPTY. The probe is per DESKTOP and per window CLASS while the
 setting is per settings file: a copy running against another `PSV_SETTINGS_DIR` still counts as
-"a viewer up" and suppresses the restore of a launch on the user's own profile — accepted, the
+"a viewer up" and suppresses the restore of a launch on the user's own profile; accepted, the
 E2E suite refuses to run beside a user instance for the same reason. An unknown switch
 (`--help`, a typo) is not a plain launch either: it cold-starts exactly as it always did (the
 switch opens as the left "PDF" with an open error, the arguments after it still open), it is
-merely never OFFERED — handed to the running window as `<session left="…\--help"/>` it would
+merely never OFFERED: handed to the running window as `<session left="…\--help"/>` it would
 replace the document on screen. And a `<session/>` naming a document a pane ALREADY shows
 leaves that pane alone, the way forward-search routing does: double-clicking the file the user is
 looking at brings the window forward and must not restart the view, the map and the worker.
 
 Serving a handoff goes through `AnnounceHandoff` (shared with the verbs and forward search): a
 minimized window is ACTIVATED by `SetForegroundWindow` but stays iconic, so it is de-iconified
-first — `IsIconic`-guarded, since `SW_RESTORE` would un-maximize a maximized one. It matters most
+first, `IsIconic`-guarded, since `SW_RESTORE` would un-maximize a maximized one. It matters most
 for the bare `<session/>`, whose entire visible effect is the window coming back.
 
 While the setting is on, File ▸ New
@@ -455,19 +455,19 @@ second window the setting rules out. An explicit `-new-window` still works: it i
 Window spawns its child, and scripts may want it whatever the preference says.
 
 **File ▸ New Window** puts several viewers up at once, and so does simply starting the program
-again — which is why the `FindWindowW(kClassName)` probe `wWinMain` makes anyway also decides
+again, which is why the `FindWindowW(kClassName)` probe `wWinMain` makes anyway also decides
 whether to restore the session. A window of our class already up means what the restore would
 reopen is on screen already, so the launch suppresses it exactly like `-new-window` does, with or
 without documents on the command line (restoring the panes the arguments do not name would
 duplicate those just as well). It is the same LAUNCH-scoped `startEmpty` and it must stay that
 way: `m_restoreSession` is the persisted preference, which `SaveSession` writes back. The one
 path that reads the saved session on a suppressed restore is the forward-search cold start, whose
-"the session already holds this pdf, prefer it" shortcut is gated on the effective answer —
+"the session already holds this pdf, prefer it" shortcut is gated on the effective answer:
 otherwise the request would park in a window that opens nothing.
 
 With several frames up, `FindWindowW(kClassName)` answers with exactly one of them (the first in
 z-order). For the Explorer verbs that is the
-right convention — the window the user was last in — but a forward search RETARGETS a pane, so
+right convention (the window the user was last in), but a forward search RETARGETS a pane, so
 handing it to a window that is not showing that pdf replaces the document it IS showing, and
 because the delivery raises that window the next build finds it first again: the mistake sticks
 instead of self-correcting. So forward search runs a CLAIM round first. The sender walks the
@@ -482,7 +482,7 @@ rejected and the sender falls through. With a single window the behaviour is unc
 way. The probe uses a 1 s timeout rather than the send's 5 s: it is a query, and N windows must
 not multiply into N times the editor's patience.
 
-**Auto-reload**: each pane owns a `util/FileWatcher.*` — a thread that watches the open
+**Auto-reload**: each pane owns a `util/FileWatcher.*`, a thread that watches the open
 document's PARENT DIRECTORY (`ReadDirectoryChangesW`; a handle to the file itself would go stale
 across the delete/recreate/rename cycles LaTeX toolchains perform) and posts
 `WM_PSV_FILE_CHANGED` (outside the `WM_PSV_FIRST..LAST` drain range: no heap payload; wParam
@@ -495,7 +495,7 @@ instead of flashing an error state. The reload itself goes through the session-r
 (`OpenDocumentWithView`), so position, zoom and fit mode survive and sync re-anchors on
 `DocumentOpened`. The watch is armed from `OpenDocument` (Opening state), not from success: a
 failed open self-heals when the next build produces a valid file, and a watch never outlives a
-path switch. The watcher thread touches only Win32 file APIs and `PostMessage` — never MuPDF,
+path switch. The watcher thread touches only Win32 file APIs and `PostMessage`, never MuPDF,
 never Direct2D.
 
 **PageLayout** (continuous vertical mode): virtual canvas where page *i* sits at
@@ -512,7 +512,7 @@ appearance shrinks the viewport (loop until stable, a real subtlety copied from 
 Fit-width/fit-page are *virtual* zooms recomputed on every relayout.
 
 **Paged scroll mode** (View → Continuous Scrolling / Page-by-Page, Ctrl+4 / Ctrl+5; global for all
-panes, persisted as `[window] scrollMode`): the continuous `PageLayout` stays untouched — the
+panes, persisted as `[window] scrollMode`): the continuous `PageLayout` stays untouched; the
 mode is a per-page clamp plus quantized navigation, never a rebuilt one-page layout (that would
 break `FirstVisible`, prefetch adjacency, `TotalHeight` scrollbars, fit estimation and the
 page-unit sync contract). Invariants, each traced to the cross-viewer research pass
@@ -528,14 +528,14 @@ page-unit sync contract). Invariants, each traced to the cross-viewer research p
   targets, thumb drag, session restore) call `AdoptPage(target)` and may rest mid-page.
   User-incremental input (wheel, arrows, PgUp/Dn, Space, SB_LINE*/SB_PAGE*) goes through
   `PagedStepY`/`PagedWheelY`: the event that REACHES the band edge never flips; only a
-  subsequent event already at the edge does (the "mandatory stop" gate — Acrobat's
+  subsequent event already at the edge does (the "mandatory stop" gate: Acrobat's
   immediate-flip at the edge is the design users complain about).
 - A wheel flip needs one full detent of signed accumulated delta (`m_wheelAccum`), reset on
   direction change, every completed step, relayout/zoom, and flip attempts at the document
   ends (Okular bug 498038: leftover credit at the ends must drain or it eats the next opposite
   notch). Full reset, never `-= 120`: coalesced multi-notch messages cap at one flip. Wheel
   delta sign is INVERTED relative to scroll direction (delta > 0 = wheel away = scroll up =
-  PREVIOUS page) — the classic sign bug, caught in plan review.
+  PREVIOUS page), the classic sign bug, caught in plan review.
 - Landing: forward flip → page top; backward flip → page BOTTOM (upward reading stays
   continuous; unanimous among viewers with edge-flip). `m_scrollX` is preserved across flips.
   LEFT/RIGHT are horizontal-first: with real horizontal overflow they only scroll (never flip,
@@ -574,13 +574,13 @@ page-unit sync contract). Invariants, each traced to the cross-viewer research p
   pixmap with the tile's bbox (`fz_new_pixmap_with_bbox`) and pass the tile as `scissor` to
   `fz_run_display_list`, so tiles cost no re-parsing.
 
-**SyncController** — the differentiator, so specified precisely. Two hard requirements derived
+**SyncController**, the differentiator, so specified precisely. Two hard requirements derived
 from where the closest prior art (PDF Architect) fails:
 
-- **R1 — adjustable pairing**: the page pairing must be user-adjustable at any time; never
+- **R1 (adjustable pairing)**: the page pairing must be user-adjustable at any time; never
   hardwired to 1-1, 2-2, ... The user must be able to re-synchronize at an arbitrary offset
   without reopening anything.
-- **R2 — format-independent sync**: sync must survive documents with different page formats,
+- **R2 (format-independent sync)**: sync must survive documents with different page formats,
   mixed page sizes within a document, and different zoom levels per pane.
 
 Design:
@@ -599,14 +599,14 @@ Design:
   drift) is explicitly rejected.
 - **Default mode, delta-preserving sync (satisfies R1)**: when the user enables sync, capture a
   per-slot delta anchor in page units, RELATIVE TO THE REFERENCE SLOT (the first JOINED pane): a
-  leader converts its position to reference units and every follower converts back out — with
+  leader converts its position to reference units and every follower converts back out; with
   two panes that is arithmetically the single `posB − posA` delta of the pre-slot design. Every
   scroll of one pane drives the others to preserve the anchors. Users pre-scroll each pane to
   the sections they want aligned, then lock; unlocking, adjusting one pane, and re-locking
   recaptures the anchors at any moment. This is exactly what Acrobat/PDF-XChange users have been
   asking for and don't have. Scroll and zoom sync operate on the JOINED subset of the active
   panes: a pane joins only when its `DocumentOpened` has been PROCESSED by the controller, not
-  as soon as it holds a document — a (re)opening pane reports a document while its saved view is
+  as soon as it holds a document: a (re)opening pane reports a document while its saved view is
   still being restored, and the restore's own scroll echo must not drive the established panes
   through a never-captured anchor. An empty third pane never suspends synchronization between
   the loaded ones. Point-map operations, by contrast, require every active pane to hold a
@@ -702,7 +702,7 @@ Design:
   remissivo"/"Índice analítico"); unrecognized
   titles fall back to their own text, so same-language exact pairs are unaffected. The matcher
   (`MatchOutlineNumberings`) takes N outlines and returns rows of indices for the keys present
-  in ALL of them — a join on the canonical, document-independent key, so more documents just
+  in ALL of them, a join on the canonical, document-independent key, so more documents just
   means a smaller intersection, and with two outlines it is identical to the pairwise version
   it replaced; requiring every outline to carry the key is what keeps the tuples usable as hard
   anchors (a row with a missing coordinate could satisfy neither the strictly-increasing
@@ -761,7 +761,7 @@ Design:
   The Sync Points dialog uses a report-mode ListView with column headers (#, Numbering,
   Pages, Origin; DialogTemplate gained a class-by-name AddControl overload because comctl32
   classes have no DLGITEMTEMPLATE atom).
-- **Swap mirroring**: F8 is a ROTATION of the active slots — each pane adopts what its
+- **Swap mirroring**: F8 is a ROTATION of the active slots: each pane adopts what its
   predecessor in visual order held, so left content moves to centre, centre to right and right
   wraps back to left; Shift+F8 rotates the other way (each pane adopts its successor, the
   inverse permutation, applied identically to documents, expectations, point tuples and
@@ -987,14 +987,14 @@ why it survived to 0.9.1.
 - Drag & drop: one file dropped on a pane opens there; extra files land in the OTHER panes in
   visual order, and two extra files switch three-pane mode on first (three files always mean a
   three-pane arrangement).
-- CLI: `PdfSideViewer.exe [left.pdf [right.pdf [center.pdf]]]` — Beyond Compare's positional
+- CLI: `PdfSideViewer.exe [left.pdf [right.pdf [center.pdf]]]`, Beyond Compare's positional
   order (left, right, THEN center: `kCliSlotOrder` in main.cpp), deliberately not the visual
   order; a third argument switches three-pane mode on.
 - Settings + last session (files, scroll positions, zoom, sync state, window placement) in
   `%APPDATA%\PdfSideViewer\settings.ini` (UTF-16LE with BOM; INI over JSON so the file stays
   hand-editable). The `GetPrivateProfile*`/`WritePrivateProfile*` APIs are NOT used: `Save`
   serializes the whole file in memory, writes it to a uniquely named temp sibling
-  (`CREATE_NEW`, checked byte counts, `FlushFileBuffers`, checked close — a partial file must
+  (`CREATE_NEW`, checked byte counts, `FlushFileBuffers`, checked close: a partial file must
   never be promoted) and swaps it in atomically; `Load` reads the whole file through ONE handle
   and parses it. Each profile call is coherent on its own, but dozens of them can straddle a
   concurrent replacement and assemble a HYBRID snapshot, which the next save would then make
@@ -1009,7 +1009,7 @@ why it survived to 0.9.1.
   for. (Source and target are always siblings and no cross-volume copy flag is passed; the API
   itself promises replacement, not rollback or power-loss semantics on every third-party
   provider. Should one ever leave the canonical name missing after a failed rename, the
-  complete temp is KEPT — the sweep stops entirely while `settings.ini` is absent — but is not
+  complete temp is KEPT (the sweep stops entirely while `settings.ini` is absent) but is not
   adopted automatically: a temp truncated by a crash is indistinguishable from a complete one
   without a second file state to mark it, and half a settings file is worse than defaults, so
   that case degrades to a manual rename. That protection lasts only while the canonical name is
@@ -1100,12 +1100,12 @@ why it survived to 0.9.1.
   reopen that trade-off.
 - Lock IDENTITY follows the guarded RESOURCE: the settings lock sits next to `settings.ini`
   (two copies pointed at different directories write different files and must not contend),
-  while the shell-verb lock lives in `UserLockDirectory()` — `%LOCALAPPDATA%\PdfSideViewer` via
-  the Known Folder API, immune to `PSV_SETTINGS_DIR` and to the `APPDATA` environment variable —
+  while the shell-verb lock lives in `UserLockDirectory()` (`%LOCALAPPDATA%\PdfSideViewer` via
+  the Known Folder API, immune to `PSV_SETTINGS_DIR` and to the `APPDATA` environment variable)
   because the HKCU verbs are ONE resource per user wherever the settings happen to live. Local
   rather than roaming app data because roaming is the one redirected on purpose; local app data
   can be redirected too, so this reduces the odds of a network path under the lock without
-  removing them — and a synchronous `CreateFileW` on unreachable storage blocks for as long as
+  removing them, and a synchronous `CreateFileW` on unreachable storage blocks for as long as
   the redirector takes, whatever the lock's own timeout says.
 - Password-protected files: `fz_needs_password` / `fz_authenticate_password` with a retry prompt.
 
@@ -1147,9 +1147,11 @@ PdfSideViewer/
 1. Vendor the official **source release archive** (not a bare git clone: the archive ships the
    `thirdparty/` submodules pre-populated).
 2. Build `platform/win32/mupdf.sln`, targets `libmupdf;libthirdparty;libresources`, for **both**
-   x64 Release and x64 Debug (the app's Debug config must link a `/MDd` MuPDF; MuPDF's projects
-   use `/MDd` Debug and `/MD` Release, matching the app's defaults).
-   The projects declare `PlatformToolset v142`; pass `/p:PlatformToolset=v143`. Works as-is.
+   Release and Debug of each platform (the app's Debug config must link a debug MuPDF). MuPDF's
+   projects ship set to `/MDd` and `/MD`, which no longer matches the app: both sides are forced
+   to the STATIC CRT, see "Static C runtime" in §8.
+   The projects declare `PlatformToolset v142`; `get-mupdf.ps1` passes the newest toolset the
+   chosen install has (v143, v145, …). Works as-is.
 3. **`libresources` has no Debug configuration** (it is pure data: fonts/resources); the app's
    linker uses the Release directory as a fallback library path for it.
 4. The app links exactly **`libmupdf.lib` + `libthirdparty.lib` + `libresources.lib`** and
@@ -1245,7 +1247,7 @@ PdfSideViewer/
   instead of switching. The `SC_KEYMENU` handler keeps the Alt+scroll gesture swallow FIRST;
   `WM_INITMENU` (also sent by TrackPopupMenu) keeps resetting that flag.
 - MenuBand mouse truths (each cost a debug session): tracking must NOT start inside
-  `TBN_DROPDOWN` — while that notification is in flight comctl32 keeps its own "dropped
+  `TBN_DROPDOWN`: while that notification is in flight comctl32 keeps its own "dropped
   button" bookkeeping and paints that button hot regardless of TBSTATE, so after a hover
   switch the previous button stays lit for the whole chain; the notify posts a private message
   and tracking starts after comctl32 unwinds. Inside the hook the hit-test position is
@@ -1254,7 +1256,7 @@ PdfSideViewer/
   The toolbar subclass swallows `WM_MOUSEMOVE` while a chain is open: the only moves reaching
   the toolbar then are synthetic reposts with stale positions, and native hot-tracking on them
   re-lights the previous button.
-- Rebar band truths: bands are addressed by `RBBIM_ID`, never by index — the unlocked rebar
+- Rebar band truths: bands are addressed by `RBBIM_ID`, never by index, since the unlocked rebar
   lets the user reorder them. `RBN_HEIGHTCHANGE` must re-run Layout or band drags leave the
   panes under the bar (guarded by `m_layingOut`: Layout's own rebar MoveWindow fires the same
   notification back). comctl32 forces an `RBBS_FIXEDSIZE` band to the END of its row and
@@ -1265,13 +1267,13 @@ PdfSideViewer/
   child loses band borders that no API exposes (`RBBIM_HEADERSIZE` reads 0 on gripper-less
   bands while ~4px of `RBS_BANDBORDERS` still apply), so a band sized exactly to its ideal
   clips into the chevron at rest: the menu band's cx is derived by MEASURING (oversize, read
-  the child's client width, land it exactly on the ideal — `UpdateRebarBandSizes`), and the
+  the child's client width, land it exactly on the ideal, `UpdateRebarBandSizes`), and the
   lock toggle compensates each band's header delta so child widths stay stable. The menu
   band's chevron popup reuses the bar's popups as submenus: every item is detached with
   `RemoveMenu` before `DestroyMenu`, or the destroy cascade takes the real menu bar down
   with it.
 - Cross-process E2E gotchas (they cost real debugging time): `GetWindowText`/`SetWindowText`
-  on another process's CONTROL do not exchange `WM_GETTEXT`/`WM_SETTEXT` — SetWindowText even
+  on another process's CONTROL do not exchange `WM_GETTEXT`/`WM_SETTEXT`: SetWindowText even
   returns success while only touching the caption cache. Test scripts must SEND `WM_SETTEXT`
   explicitly (marshaled) and read edits the same way; `SB_GETTEXTW`/`SB_GETRECT` need a
   `VirtualAllocEx` buffer in the target process.
@@ -1279,8 +1281,9 @@ PdfSideViewer/
   RGB fringes corrupt the coverage) and converted to premultiplied ARGB; `GdiFlush()` before
   touching DIB bits.
 
-App project: `/std:c++20 /W4 /permissive- /utf-8`, x64 (ARM64 later; both mupdf.sln and the
-installed toolchain support it). Distribution: portable zip first; installer later.
+App project: `/std:c++20 /W4 /permissive- /utf-8`, x64 and ARM64 (see §8: ARM64 was first built
+and E2E-tested on 2026-08-19). Distribution: portable zip and a per-user installer, one of each
+per architecture.
 
 ## 6. Milestones
 
@@ -1299,7 +1302,7 @@ Each milestone leaves the tree buildable and the app usable.
 
 | Risk | Mitigation |
 | --- | --- |
-| MuPDF VS projects target v142 | retarget to v143 is routine and documented; pin the MuPDF tag |
+| MuPDF VS projects target v142 | retargeting to the newest installed toolset is routine and scripted (`get-mupdf.ps1`); pin the MuPDF tag |
 | `fz_match_*` search API experimental | adopted at 1.28: the "stable" `fz_search_*` is a shim over it, so the label never described a second engine |
 | Regex search runs mujs: no step budget, no abort | `FZ_SEARCH_KEEP_LINES`, an 8 MB `/STACK`, confirm-with-Enter, a compile probe and a 10000-hit cap; a worker wedged on a nested quantifier is detached (and leaked), so the app still exits. See the Search section |
 | Memory blow-up on huge documents / deep zoom | shared 256 MB `fz_store` budget + byte-budgeted RenderCache + tiling + display lists instead of pixmaps as the durable cache |
@@ -1309,21 +1312,117 @@ Each milestone leaves the tree buildable and the app usable.
 
 ## 8. Toolchain requirements
 
-- Visual Studio 2022 with workload **Desktop development with C++**
-  (`Microsoft.VisualStudio.Workload.NativeDesktop`): MSVC v143
-  (`Microsoft.VisualStudio.Component.VC.Tools.x86.x64`), Windows 10/11 SDK.
+- The MSVC C++ toolchain and a Windows 10/11 SDK, from **either** a Visual Studio IDE (workload
+  `Microsoft.VisualStudio.Workload.NativeDesktop`, "Desktop development with C++") **or** the
+  standalone Build Tools (workload `Microsoft.VisualStudio.Workload.VCTools`, same compilers, no
+  IDE). No specific version: see "toolchain discovery" below.
 - git. (CMake, NuGet, Windows App SDK are *not* required.)
 
-Verified present on the development machine (2026-07-09): VS Community 2022 17.14.x with
-NativeDesktop workload, MSVC v143 14.44, Windows 11 SDK 10.0.22621 + 10.0.26100, ARM64 tools,
-git 2.54. Nothing additional to install.
+Verified machines:
+
+| Date | Machine | Toolchain |
+| --- | --- | --- |
+| 2026-07-09 | Windows 10 workstation (Ryzen), x64 | VS Community 2022 17.14.x, NativeDesktop, MSVC v143 14.44, Win 11 SDK 10.0.22621 + 10.0.26100, ARM64 tools, git 2.54. The 2026 Build Tools were added on 2026-08-19 (reported, not verified here), so `vswhere -latest` resolves to those and the scripts build with v145 there too |
+| 2026-08-19 | Windows on ARM laptop (Snapdragon), ARM64 | **Build Tools 2026 only** (18.9.1, no IDE, no VS 2022 ever installed), MSVC 14.51 = **v145**, Win SDK 10.0.26100 + 10.0.28000, native `Hostarm64\arm64` compilers plus `Hostx64\arm64` cross, MSBuild with an `arm64` host |
+
+### Toolchain discovery (why nothing is hardcoded)
+
+Neither machine's toolchain can be assumed from the other's (one has no IDE at all, and what is
+installed on each changes over time), so every script goes through `scripts\vs-tools.ps1`:
+
+- **vswhere** (`%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe`, a fixed path
+  shipped by every edition) returns the newest install, queried as
+  `-requires ...NativeDesktop ...VCTools -requiresAny`. The `-requiresAny` is load-bearing:
+  multiple `-requires` values are ANDed, and a Build Tools box carries no NativeDesktop at all, so
+  the IDE-only query reported "no C++ workload" on a machine that had the entire toolchain.
+- **`<PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>` in the app vcxproj**, which
+  each install defines for itself (v143, v145, …). A pinned version fails with `MSB8020` wherever
+  that exact toolset is absent, and installing an older toolset just to satisfy a pin is the wrong
+  direction. Leaving the element out entirely looks equivalent and is not: for x64,
+  `Platforms\x64\Platform.Default.props` defines `LegacyPlatformToolset = v100` (VS2010 projects
+  had no toolset element and must keep building) and `Microsoft.Cpp.props` picks the LEGACY value
+  over `$(DefaultPlatformToolset)` whenever the project is silent. ARM64 has no such clause, so
+  the omission built ARM64 with v145 and greeted the first x64 build with "the build tools for
+  Visual Studio 2010 (Platform Toolset = 'v100') cannot be found". The vendored MuPDF projects
+  declare v142 and DO need an explicit override; `get-mupdf.ps1` passes the newest toolset of the
+  same install, so the static libs and the exe always agree on compiler and CRT. Where SEVERAL
+  installs coexist (the workstation has the VS 2022 IDE next to the 2026 Build Tools),
+  `vswhere -latest` orders by version and returns the 2026 one, so the scripts build v145 there;
+  opening the solution in the 2022 IDE instead builds v143, which is equally valid and is exactly
+  what asking for the install's own default buys. Release artifacts should still come from the
+  scripts, so that the two architectures ship from the same toolset.
+- **Native MSBuild host.** `MSBuild\Current\Bin\MSBuild.exe` is the x86 build; the `arm64` and
+  `amd64` subdirectories hold native ones. The host is chosen from
+  `RuntimeInformation.OSArchitecture`, never `PROCESSOR_ARCHITECTURE`: an emulated x64 process on
+  Windows on ARM reports `AMD64`, and every script derived from that answer would build, package
+  and test the emulated flavour of everything. Same reason every `-Platform` parameter defaults to
+  the host architecture instead of x64.
+
+### Unpacking MuPDF
+
+The source tarball carries four symlinks (freeglut demos, the zxing-cpp python and rust
+wrappers). Creating one needs `SeCreateSymbolicLinkPrivilege`, which an ordinary session lacks
+with Developer Mode off, so `tar` prints `Can't create ... Invalid argument` and exits non-zero
+while extracting everything else correctly. `get-mupdf.ps1` excludes those two subtrees and judges
+the result by the files the build actually needs, asking for no privilege and no Developer Mode. It
+also compares `FZ_VERSION` against its `-Version` pin, so a `vendor\mupdf` left over from an
+earlier bump is refused instead of silently linked.
+
+### Platform status (2026-08-19/20)
+
+MuPDF 1.28.2 builds for ARM64 out of its own solution (real `Debug|ARM64`/`Release|ARM64`
+configurations for `libmupdf`, `libthirdparty` and `libresources`, the last one mapping Debug onto
+Release exactly as the app project's fallback library path expects). The app builds Debug and
+Release, the exe is a native `AA64` PE with the required `800000` stack reserve, and both E2E
+suites pass on it unchanged (`test-sync-points.ps1`: 257 assertions; `test-find-options.ps1`: 56,
+including the mujs page-deep recursion that the 8 MB stack exists for). With the static CRT the
+imports of both configurations are OS DLLs only (no `MSVCP140`, no `VCRUNTIME140`, no
+`api-ms-win-crt-*`), for 0.4 MB more (40.8 MB Release). App sources stay warning-clean at `/W4`
+under v145: a full rebuild reports nothing in Debug and only `C4723` from vendored third-party
+code during LTCG code generation, twice on ARM64 (tesseract `quadlsq.cpp`, leptonica `pix1.c`)
+and once on x64 (tesseract only).
+
+x64 is built and tested on that same ARM64 machine: the compilers cross-compile it at native
+speed and Prism runs the result, so both E2E suites pass on the emulated x64 binary too (the two
+hover-tooltip assertions skip themselves, as they do natively whenever the pointer is disturbed).
+The reverse does not exist: an x64 machine can cross-compile ARM64 but cannot execute it, which
+is why the Windows-on-ARM machine is the only one of the two that can validate BOTH release
+artifacts. The installers were checked against each other there as well, while the x64 one still
+declared `x64compatible`: it installed under emulation, and the ARM64 setup run over it replaced
+the installation in place, one uninstall entry and one directory, since they share an `AppId`.
+That same test is what showed the identifier to be wrong: `x64compatible` stays true after the
+migration, so re-running the x64 setup would put the emulated build back over the native one, and
+`ignoreversion` does not stop it. The shipped x64 setup therefore asks for `x64os`, which is true
+only on real x64 hardware, and the shared `AppId` now upgrades in one direction only. Windows 10
+on ARM never matched either identifier, having no x64 emulation.
+
+### Static C runtime (decided 2026-08-19)
+
+The exe links the CRT statically (`/MT`, `/MTd` in Debug). Until then it used the MSVC default and
+imported `MSVCP140.dll` + `VCRUNTIME140.dll` while neither the zip nor the installer shipped a
+redistributable: a dependency the user had to already have, at a version that moves with the
+toolset that built the release. Combined with "no pinned toolset", that means a build-machine
+upgrade would quietly raise the requirement on every user, which contradicts what the project
+promises on its front page: one self-contained executable, nothing to install.
+
+The vendored MuPDF projects are set to `/MD` in 115 of their configurations and must be rebuilt to
+match, because mixing the flavours is `LNK4098` plus two CRTs worth of duplicate heap and locale
+state.
+`get-mupdf.ps1` injects `scripts\static-crt.props` via `/p:ForceImportBeforeCppTargets`, which
+MSBuild imports after the project's own `ItemDefinitionGroup`s and therefore wins, leaving
+`vendor\` (untracked, replaced at every version bump) untouched. Since libraries built before the
+switch look identical, the script writes a `.psv-static-crt` marker per platform and `build.ps1`
+refuses to link without it, turning a confusing link failure into one sentence.
+
+The cost is the usual one: a bigger exe and no inheritance of redistributable security updates,
+against a binary that runs on a clean Windows install.
 
 ## 9. Key references
 
 - MuPDF C API and threading rules: <https://mupdf.readthedocs.io/en/latest/reference/c/overview.html>
   and `docs/examples/multi-threaded.c` in the MuPDF repo
 - SumatraPDF architecture (reference design for RenderCache/DisplayModel/TextSearch, GPL-compatible):
-  <https://github.com/sumatrapdfreader/sumatrapdf> — `src/RenderCache.cpp`, `src/DisplayModel.cpp`,
+  <https://github.com/sumatrapdfreader/sumatrapdf>: `src/RenderCache.cpp`, `src/DisplayModel.cpp`,
   `src/EngineMupdf.cpp`, `src/TextSearch.cpp`
 - DXGI flip model: <https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/for-best-performance--use-dxgi-flip-model>
 - Direct2D pixel formats: <https://learn.microsoft.com/en-us/windows/win32/direct2d/supported-pixel-formats-and-alpha-modes>

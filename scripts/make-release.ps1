@@ -2,10 +2,20 @@
 # statically linked exe, license and readme. Build Release first.
 param(
     [ValidateSet('x64', 'ARM64')]
-    [string]$Platform = 'x64'
+    [string]$Platform
 )
 
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'vs-tools.ps1')
+
 $root = Split-Path $PSScriptRoot -Parent
+# Default to the machine's own architecture, like build.ps1: a Windows-on-ARM
+# box packaging "x64" by default would ship an emulated build by accident. The
+# canonical spelling matters here beyond messages: it lands in the ZIP NAME, and
+# a `-Platform arm64` would publish PdfSideViewer-arm64.zip. The @() is
+# load-bearing: PowerShell flattens a one-element result to a scalar, and
+# indexing a STRING with [0] yields its first letter.
+$Platform = @(Expand-PlatformList $Platform)[0]
 $exe = Join-Path $root "build\$Platform\Release\PdfSideViewer.exe"
 if (-not (Test-Path $exe)) {
     Write-Error "Build Release|$Platform first: $exe not found"

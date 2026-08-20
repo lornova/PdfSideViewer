@@ -26,7 +26,18 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
-    <PlatformToolset>v143</PlatformToolset>
+    <!-- The NEWEST toolset the invoked MSBuild ships, never a pinned version:
+         v143 under VS 2022, v145 under the 2026 Build Tools, and no MSB8020 on
+         a machine that lacks one exact version. scripts\get-mupdf.ps1 resolves
+         the same newest toolset for the MuPDF static libs, so the exe and the
+         libs can never disagree on compiler or CRT.
+         It has to be written OUT: leaving it empty picks the right toolset only
+         for ARM64. Platforms\x64\Platform.Default.props defines
+         LegacyPlatformToolset = v100 for VS2010-era projects, and
+         Microsoft.Cpp.props prefers THAT over $(DefaultPlatformToolset) when
+         the project says nothing, so the x64 build failed asking for the
+         Visual Studio 2010 build tools. -->
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Label="Configuration" Condition="'$(Configuration)'=='Debug'">
@@ -50,6 +61,16 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <!-- STATIC CRT (/MT, /MTd in Debug): the product ships as one exe with no
+           redistributable to install, which is what the home page promises, and
+           the default /MD made the exe import MSVCP140.dll + VCRUNTIME140.dll,
+           a dependency whose required version moves with the toolset that built
+           the release (v145 output does not run on a box with only the
+           2015-2022 redist). The vendored MuPDF projects are set to /MD and are
+           rebuilt with scripts\static-crt.props to match: mixing the two is
+           LNK4098 and two CRTs worth of duplicate state. -->
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <PreprocessorDefinitions>UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(ProjectDir)src;$(ProjectDir)res;$(SolutionDir)vendor\mupdf\include;$(SolutionDir)thirdparty\synctex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -137,9 +158,9 @@
     <!-- Vendored C sources: exempted from /W4 and /sdl per-file. The synctex
          parser needs zlib headers; the four gz*.c are compiled here because
          MuPDF's libthirdparty builds zlib WITHOUT the gzFile API (only
-         inflate/deflate/crc32/zutil objects, which we link from there — if a
+         inflate/deflate/crc32/zutil objects, which we link from there). If a
          future MuPDF adds gz* to libthirdparty this becomes LNK2005: drop
-         these four entries then). Defines must stay in lockstep with
+         these four entries then. Defines must stay in lockstep with
          libthirdparty's zlib set (currently only _CRT_SECURE_NO_WARNINGS). -->
     <!-- synctex_msvc_compat.h (ours) is force-included: it supplies the
          ATTRIBUTE_FORMAT_PRINTF macro TeX Live's w2c/c-auto.h would provide;
@@ -186,4 +207,28 @@
     <Manifest Include="app.manifest" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- The static-CRT check belongs HERE and not only in scripts\build.ps1: this
+       project is also built straight from the IDE and from a plain
+       `msbuild PdfSideViewer.sln`, and those paths would otherwise link MuPDF
+       libraries built before the /MT switch. That link is not fatal by itself
+       (LNK4098 is a warning), it just ships an exe carrying two C runtimes with
+       two heaps. scripts\get-mupdf.ps1 writes the marker only after asking a
+       produced library what it actually declares. -->
+  <Target Name="PsvCheckMupdfStaticCrt" BeforeTargets="ClCompile">
+    <PropertyGroup>
+      <PsvCrtMarker>$(SolutionDir)vendor\mupdf\platform\win32\$(Platform)\.psv-static-crt</PsvCrtMarker>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(PsvCrtMarker)')"
+           Text="MuPDF for $(Platform) is missing or predates the static-CRT switch. Run: powershell scripts\get-mupdf.ps1 -Build -Platforms $(Platform)" />
+    <!-- Contents, not just presence: an empty or truncated marker would pass an
+         existence test while saying nothing about what was built. -->
+    <ReadLinesFromFile File="$(PsvCrtMarker)">
+      <Output TaskParameter="Lines" ItemName="PsvCrtMarkerLines" />
+    </ReadLinesFromFile>
+    <PropertyGroup>
+      <PsvCrtMarkerText>@(PsvCrtMarkerLines)</PsvCrtMarkerText>
+    </PropertyGroup>
+    <Error Condition="!$(PsvCrtMarkerText.Contains('built with the static CRT'))"
+           Text="$(PsvCrtMarker) is empty or unrecognized. Run: powershell scripts\get-mupdf.ps1 -Build -Platforms $(Platform)" />
+  </Target>
 </Project>

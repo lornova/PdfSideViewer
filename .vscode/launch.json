@@ -1,11 +1,15 @@
 {
     "version": "0.2.0",
+    // One configuration per architecture: the program path has to name the
+    // build directory, and VS Code has no host-architecture variable. Pick the
+    // ARM64 pair on a Windows-on-ARM machine, the x64 pair elsewhere; the
+    // command line (scripts\build.ps1 with no -Platform) does choose by itself.
     "configurations": [
         {
-            "name": "PdfSideViewer (Debug x64)",
+            "name": "PdfSideViewer (Debug ARM64)",
             "type": "cppvsdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/build/x64/Debug/PdfSideViewer.exe",
+            "program": "${workspaceFolder}/build/ARM64/Debug/PdfSideViewer.exe",
             // Es.: "testdata/a.pdf", "testdata/b.pdf" per aprire due pannelli già popolati.
             "args": [],
             "cwd": "${workspaceFolder}",
@@ -13,6 +17,26 @@
             // Per non toccare il settings.ini reale (MRU comprese), stessa sandbox degli
             // script E2E:
             // "environment": [{ "name": "PSV_SETTINGS_DIR", "value": "${workspaceFolder}/build/devsettings" }],
+            "preLaunchTask": "msbuild-debug-arm64"
+        },
+        {
+            "name": "PdfSideViewer (Release ARM64)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/ARM64/Release/PdfSideViewer.exe",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "console": "internalConsole",
+            "preLaunchTask": "msbuild-release-arm64"
+        },
+        {
+            "name": "PdfSideViewer (Debug x64)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/x64/Debug/PdfSideViewer.exe",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "console": "internalConsole",
             "preLaunchTask": "msbuild-debug-x64"
         },
         {

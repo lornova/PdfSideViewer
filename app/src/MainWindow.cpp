@@ -20,6 +20,21 @@
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+// Build architecture, shown after the version in the About box the way 7-Zip
+// does it. On a Windows-on-ARM machine both builds RUN (the x64 one emulated)
+// and nothing else on screen tells them apart, while the difference decides
+// whether the user is paying for emulation. Not localized: these are the names
+// Microsoft, winget and the release assets use.
+#if defined(_M_ARM64)
+#define PSV_ARCH_WSTR L"arm64"
+#elif defined(_M_X64)
+#define PSV_ARCH_WSTR L"x64"
+#else
+// x86 is deliberately absent: the solution has x64 and ARM64 configurations and
+// nothing else, so a 32-bit build is a mistake to be caught here, not labelled.
+#error "unsupported target architecture (only x64 and ARM64 are built)"
+#endif
+
 namespace {
 
 // error_code overloads throughout: a document that vanished is an ordinary
@@ -2764,7 +2779,7 @@ void MainWindow::UpdateStatusBar() {
 }
 
 void MainWindow::ShowAboutBox() {
-    std::wstring text = L"PDF Side Viewer " PSV_VERSION_WSTR L"\n\n";
+    std::wstring text = L"PDF Side Viewer " PSV_VERSION_WSTR L" (" PSV_ARCH_WSTR L")\n\n";
     text += Str(StrId::AboutBody);
     MessageBoxW(m_hwnd, text.c_str(), Str(StrId::AboutTitle), MB_OK | MB_ICONINFORMATION);
 }

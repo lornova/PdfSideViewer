@@ -1,20 +1,68 @@
 {
     "version": "2.0.0",
+    // No MSBuild path here on purpose: scripts\build.ps1 resolves the newest
+    // toolchain installed on the machine (VS 2022 and/or the 2026 Build Tools,
+    // whichever is newest there) and the project pins no platform toolset, so the
+    // same tasks work everywhere. Without -Platform the script builds for the
+    // host architecture, which is why the default task needs no arch at all.
     "tasks": [
         {
-            "label": "msbuild-debug-x64",
-            "type": "shell",
-            "command": "& 'C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\MSBuild\\Current\\Bin\\MSBuild.exe' PdfSideViewer.sln -p:Configuration=Debug -p:Platform=x64 -m",
+            "label": "msbuild-debug",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     "scripts/build.ps1", "-Configuration", "Debug"],
+            "options": { "cwd": "${workspaceFolder}" },
             "problemMatcher": "$msCompile",
-            "group": {
-                "kind": "build",
-                "isDefault": true
-            }
+            "group": { "kind": "build", "isDefault": true }
+        },
+        {
+            "label": "msbuild-release",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     "scripts/build.ps1", "-Configuration", "Release"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        },
+        {
+            "label": "msbuild-debug-arm64",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     "scripts/build.ps1", "-Configuration", "Debug", "-Platform", "ARM64"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        },
+        {
+            "label": "msbuild-release-arm64",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     "scripts/build.ps1", "-Configuration", "Release", "-Platform", "ARM64"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        },
+        {
+            "label": "msbuild-debug-x64",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     "scripts/build.ps1", "-Configuration", "Debug", "-Platform", "x64"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": "$msCompile",
+            "group": "build"
         },
         {
             "label": "msbuild-release-x64",
-            "type": "shell",
-            "command": "& 'C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\MSBuild\\Current\\Bin\\MSBuild.exe' PdfSideViewer.sln -p:Configuration=Release -p:Platform=x64 -m",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     "scripts/build.ps1", "-Configuration", "Release", "-Platform", "x64"],
+            "options": { "cwd": "${workspaceFolder}" },
             "problemMatcher": "$msCompile",
             "group": "build"
         }

@@ -12,7 +12,8 @@
 #
 # Counts come from the find bar's own counter STATIC (control id 2503), which
 # formats "<active+1>/<total>" and appends "+" while the scan is still running.
-param([string]$Config = 'Debug', [switch]$Capture)
+param([string]$Config = 'Debug', [ValidateSet('x64', 'ARM64')][string]$Platform,
+      [switch]$Capture)
 
 $ErrorActionPreference = 'Stop'
 # A command id that is not in the constants block below reads as $null, which
@@ -74,8 +75,11 @@ $kMenuBandId = 2300   # MenuBand.h, the menu-bar toolbar inside the rebar
 $TB_BUTTONCOUNT = 0x0418
 
 $root = Split-Path $PSScriptRoot -Parent
-$exe = Join-Path $root "build\x64\$Config\PdfSideViewer.exe"
-if (-not (Test-Path $exe)) { throw "missing $exe (build $Config x64 first)" }
+# The machine's own architecture unless told otherwise (see test-sync-points.ps1).
+. (Join-Path $PSScriptRoot 'vs-tools.ps1')
+if (-not $Platform) { $Platform = Get-HostArchitecture }
+$exe = Join-Path $root "build\$Platform\$Config\PdfSideViewer.exe"
+if (-not (Test-Path $exe)) { throw "missing $exe (build $Config $Platform first)" }
 $pdfF = Join-Path $root 'testdata\find-a.pdf'
 $pdfB = Join-Path $root 'testdata\test-b.pdf'
 foreach ($f in $pdfF, $pdfB) {

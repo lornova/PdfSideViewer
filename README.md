@@ -7,7 +7,8 @@ are exchanged in *page units*, so documents with different page formats and diff
 levels stay aligned page-for-page.
 
 Pure Win32 + Direct2D, rendered by [MuPDF](https://mupdf.com): a single self-contained
-executable that starts instantly.
+executable that starts instantly, with no runtime, no redistributable and nothing to install
+alongside it.
 
 ## Features
 
@@ -129,7 +130,7 @@ executable that starts instantly.
   close a document with
   Ctrl+W (or the whole session with File ▸ Close Session, which also returns to the default pane
   count), command line
-  (`PdfSideViewer.exe left.pdf right.pdf [centre.pdf]` — Beyond Compare's argument order, so the
+  (`PdfSideViewer.exe left.pdf right.pdf [centre.pdf]`, Beyond Compare's argument order, so the
   THIRD file is the centre one and a third argument turns the mode on), session restore
   (documents, positions, pane count, window).
 - **Recent Sessions** (File menu) remembers the documents that were open together, two or three of
@@ -149,7 +150,7 @@ executable that starts instantly.
   either order keeps both; for the single-value options the last one closed still wins.
 - **One window instead**: tick "Starting the program again reuses the open window" in Options and
   a relaunch hands its documents to the window already on screen and exits, the way editors and
-  browsers do — up to three at once, in the same left/right/centre order the command line takes,
+  browsers do, up to three at once, in the same left/right/centre order the command line takes,
   and with no documents at all it simply brings the window forward. New Window leaves the File
   menu while that is on (the `-new-window` switch keeps working for scripts). Off by default: a
   window here is a whole comparison rather than a document, so handing it a double-clicked PDF
@@ -221,32 +222,49 @@ and inverse search.
 
 ## Building
 
-Requirements: Visual Studio 2022 with the **Desktop development with C++** workload (MSVC
-v143, Windows 10/11 SDK). MuPDF (official 1.28.x source release, `thirdparty/` included) is
-**not tracked in this repository**; a script downloads and unpacks it into `vendor/mupdf`.
+Requirements: the MSVC C++ toolchain and a Windows 10/11 SDK, from either Visual Studio 2022 or
+newer with the **Desktop development with C++** workload, or just the **Build Tools** with the
+same C++ workload (no IDE needed). No version is hardcoded anywhere: the scripts ask `vswhere`
+for the newest install and the project asks for that install's own default toolset rather than a
+fixed version, so it builds with v143 under VS 2022 and with v145 under the 2026 Build Tools.
+**x64 and ARM64** are both supported, and every script defaults to the architecture of the
+machine it runs on.
 
-1. Fetch and build MuPDF once per platform (x64 and/or ARM64):
+MuPDF (official 1.28.x source release, `thirdparty/` included) is **not tracked in this
+repository**; a script downloads and unpacks it into `vendor/mupdf`.
+
+1. Fetch and build MuPDF once per platform:
 
    ```powershell
-   powershell scripts\get-mupdf.ps1 -Build                      # x64
+   powershell scripts\get-mupdf.ps1 -Build                      # this machine's architecture
    powershell scripts\get-mupdf.ps1 -Build -Platforms x64,ARM64 # both
    ```
 
    (equivalent to building `vendor\mupdf\platform\win32\mupdf.sln`, targets
-   `libmupdf;libthirdparty;libresources`, with `-p:PlatformToolset=v143`;
-   `libresources` only exists in Release and is shared by Debug builds.)
+   `libmupdf;libthirdparty;libresources`, with the newest toolset installed (the vendored
+   projects still declare v142); `libresources` only exists in Release and is shared by Debug
+   builds.)
 
 2. Build the app:
 
    ```powershell
-   msbuild PdfSideViewer.sln -p:Configuration=Release -p:Platform=x64 -m
+   powershell scripts\build.ps1 -Configuration Release                   # host architecture
+   powershell scripts\build.ps1 -Configuration Release -Platform ARM64
    ```
 
-The result is a single self-contained `build\<platform>\Release\PdfSideViewer.exe`.
-`scripts\make-release.ps1` packages it into a portable zip; `scripts\make-installer.ps1`
-(requires [Inno Setup 6](https://jrsoftware.org/isinfo.php), e.g.
-`winget install JRSoftware.InnoSetup`) builds `PdfSideViewer-Setup-x64.exe`, a per-user
-installer (no admin, silent-install capable) with optional Explorer-menu integration.
+   (equivalent to `msbuild PdfSideViewer.sln -p:Configuration=Release -p:Platform=ARM64 -m`;
+   the VS Code build tasks call this script, so they work on any machine.)
+
+The result is `build\<platform>\Release\PdfSideViewer.exe`, statically linked against MuPDF **and
+against the C runtime** (`/MT`), so it depends on nothing but the operating system. The MuPDF
+libraries are rebuilt with the same static CRT by `get-mupdf.ps1`, since the two flavours cannot
+be mixed. `scripts\make-release.ps1` packages it into a
+portable zip; `scripts\make-installer.ps1` (requires
+[Inno Setup 6.3+](https://jrsoftware.org/isinfo.php), e.g.
+`winget install JRSoftware.InnoSetup`) builds `PdfSideViewer-Setup-x64.exe` and
+`PdfSideViewer-Setup-arm64.exe`, per-user installers (no admin, silent-install capable) with
+optional Explorer-menu integration. The two share an upgrade identity, so the native ARM64 setup
+replaces an x64 install that was running under emulation.
 
 Design notes and architecture are documented in [docs/DESIGN.md](docs/DESIGN.md).
 

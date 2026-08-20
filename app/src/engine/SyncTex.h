@@ -9,7 +9,7 @@
 struct synctex_scanner_t; // opaque: only SyncTex.cpp includes synctex_parser.h
 
 // Wrapper around the vendored SyncTeX parser (thirdparty/synctex). Plain C
-// file parsing: no fz_context, no Direct2D — deliberately UI-thread-callable
+// file parsing: no fz_context, no Direct2D, so deliberately UI-thread-callable
 // (the "UI thread never calls MuPDF" rule does not apply here). Queries are
 // gesture-rare and the one-off parse of a big .synctex(.gz) (~100 ms worst
 // case) is accepted for now; move to a background thread posting a result
